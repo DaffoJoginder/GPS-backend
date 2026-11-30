@@ -48,6 +48,11 @@ export function notificationRetentionJob(days: number) {
   };
 }
 
+/** Metrics: the delivery outbox backlog across organisations. */
+export function notificationOutboxBacklog(db: Knex) {
+  return createNotificationRepos(db).deliveries.backlogAcrossOrgs();
+}
+
 /** Attempts before an outbox row is FAILED (NOTIFICATION_DELIVERY_MAX_ATTEMPTS). */
 export const DEFAULT_MAX_ATTEMPTS = 5;
 

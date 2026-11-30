@@ -38,6 +38,18 @@ export class ExportJobsRepository extends TenantRepository<ExportJob> {
     return created;
   }
 
+  /** Metrics (all organisations): unfinished jobs by status. */
+  async queueDepthAcrossOrgs(): Promise<{ queued: number; running: number }> {
+    const rows = (await this.db(T)
+      .whereIn("status", ["QUEUED", "RUNNING"])
+      .groupBy("status")
+      .select("status")
+      .count({ n: "*" })) as { status: string; n: string }[];
+    const of = (status: string) =>
+      Number(rows.find((r) => r.status === status)?.n ?? 0);
+    return { queued: of("QUEUED"), running: of("RUNNING") };
+  }
+
   async listForUser(
     orgId: string,
     userId: string,

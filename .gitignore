@@ -21,3 +21,6 @@ coverage/
 Thumbs.db
 .idea/
 .vscode/
+
+# Database backups (scripts/db-backup.sh default output)
+/backups/

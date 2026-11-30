@@ -57,6 +57,9 @@ export interface RunningTrip {
   route_id: string;
   route_code: string;
   route_name: string;
+  site_id: string;
+  /** YYYY-MM-DD (site-local service date). */
+  trip_date: string;
   started_at: Date | null;
   stops: RunningTripStop[];
 }

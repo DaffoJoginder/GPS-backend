@@ -53,6 +53,8 @@ export const Tables = {
   FILES: "files",
   REPORT_EXPORT_JOBS: "report_export_jobs",
   INVOICES: "invoices",
+  DOMAIN_EVENTS: "domain_events",
+  DOMAIN_EVENT_DELIVERIES: "domain_event_deliveries",
 } as const;
 
 export type TableName = (typeof Tables)[keyof typeof Tables];

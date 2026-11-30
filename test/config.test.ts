@@ -31,6 +31,7 @@ describe("loadConfig", () => {
         deliveryMaxAttempts: 5,
       },
       gatewayAdminUrl: null,
+      gatewayAdminToken: null,
       geocoder: {
         provider: "nominatim",
         url: "https://nominatim.openstreetmap.org",
@@ -72,6 +73,20 @@ describe("loadConfig", () => {
         enabled: true,
         intervalSeconds: 3600,
         notificationRetentionDays: 90,
+        domainEventRetentionDays: 7,
+        positionsRetentionMonths: 12,
+      },
+      domainEvents: {
+        enabled: true,
+        intervalMs: 1000,
+        batchSize: 100,
+        maxAttempts: 8,
+      },
+      metrics: {
+        enabled: true,
+        token: null,
+        workerPort: 9464,
+        workerHost: "0.0.0.0",
       },
       auth: {
         jwtAccessSecret: SECRET,
@@ -168,5 +183,39 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...base, GEOCODER_PROVIDER: "google" })).toThrow(
       "Invalid GEOCODER_PROVIDER",
     );
+  });
+
+  it("reads the domain-event, metrics and retention settings", () => {
+    const config = loadConfig({
+      ...base,
+      DOMAIN_EVENTS_ENABLED: "false",
+      DOMAIN_EVENTS_INTERVAL_MS: "50",
+      DOMAIN_EVENTS_BATCH: "20",
+      DOMAIN_EVENTS_MAX_ATTEMPTS: "3",
+      DOMAIN_EVENTS_RETENTION_DAYS: "30",
+      POSITIONS_RETENTION_MONTHS: "0",
+      METRICS_TOKEN: " s3cret ",
+      WORKER_METRICS_PORT: "0",
+      WORKER_METRICS_HOST: "127.0.0.1",
+    });
+    expect(config.domainEvents).toEqual({
+      enabled: false,
+      intervalMs: 200,
+      batchSize: 20,
+      maxAttempts: 3,
+    });
+    expect(config.maintenance).toMatchObject({
+      domainEventRetentionDays: 30,
+      positionsRetentionMonths: 0,
+    });
+    expect(config.metrics).toEqual({
+      enabled: true,
+      token: "s3cret",
+      workerPort: 0,
+      workerHost: "127.0.0.1",
+    });
+    expect(() =>
+      loadConfig({ ...base, POSITIONS_RETENTION_MONTHS: "-1" }),
+    ).toThrow("Invalid POSITIONS_RETENTION_MONTHS");
   });
 });

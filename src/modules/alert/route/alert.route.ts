@@ -6,6 +6,7 @@ import type {
 } from "../../../core/authorization/index.js";
 import { getLogger } from "../../../core/logger/index.js";
 import type { RealtimePublisher } from "../../../core/realtime/index.js";
+import { createTransactionRunner } from "../../../core/repository/index.js";
 import { validateBody } from "../../../core/validation/index.js";
 import { MessageKey } from "../../../i18n/message-keys.js";
 import { AlertRaiser } from "../alert-raiser.js";
@@ -43,7 +44,11 @@ export function createAlertRouter(
     deps.maxAttempts,
   );
   const controller = createAlertController(
-    new AlertService(repos, raiser),
+    new AlertService(
+      repos,
+      createTransactionRunner(db, createAlertRepos),
+      raiser,
+    ),
     new RuleService(repos),
   );
   const { requirePermission } = guards;

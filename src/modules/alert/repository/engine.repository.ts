@@ -1,6 +1,6 @@
 import type { Knex } from "knex";
 import type { DeviceAlarm } from "../../tracking/index.js";
-import type { AlertRuleRow } from "../alert.model.js";
+import type { AlertRow, AlertRuleRow } from "../alert.model.js";
 import type { OverspeedState } from "../engine.js";
 
 export interface VehicleContext {
@@ -202,9 +202,7 @@ export class EngineRepository {
   }
 
   /** Resolves offline alerts whose tracker was heard from after the silence began. */
-  async resolveOfflineRecovered(): Promise<
-    { id: string; organization_id: string }[]
-  > {
+  async resolveOfflineRecovered(): Promise<AlertRow[]> {
     const result = (await this.db.raw(
       `UPDATE alerts a SET status = 'RESOLVED', resolved_at = now(), auto_resolved = true
         WHERE a.type = 'DEVICE_OFFLINE' AND a.status <> 'RESOLVED'
@@ -212,8 +210,8 @@ export class EngineRepository {
             SELECT 1 FROM vehicle_devices vd JOIN device_status ds ON ds.device_id = vd.device_id
              WHERE vd.vehicle_id = a.vehicle_id AND vd.removed_at IS NULL
                AND ds.last_seen_at > CAST(a.data->>'lastSeenAt' AS timestamptz))
-        RETURNING a.id, a.organization_id`,
-    )) as { rows: { id: string; organization_id: string }[] };
+        RETURNING a.*`,
+    )) as { rows: AlertRow[] };
     return result.rows;
   }
 

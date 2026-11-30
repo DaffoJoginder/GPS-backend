@@ -24,5 +24,10 @@ export const requestLogSerializers = {
  * `setConfig()` or a test's `beforeAll` has run. `createApp()` calls this itself.
  */
 export function createRequestLogger(): HttpLogger {
-  return pinoHttp({ logger: getLogger(), serializers: requestLogSerializers });
+  return pinoHttp({
+    logger: getLogger(),
+    serializers: requestLogSerializers,
+    // Prometheus scrapes every few seconds; they'd drown the request log.
+    autoLogging: { ignore: (req) => req.url === "/metrics" },
+  });
 }

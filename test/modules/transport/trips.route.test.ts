@@ -366,6 +366,29 @@ describe("trip lifecycle", () => {
     const again = await send("post", admin, `/api/trips/${trip}/end`);
     expect(again.status).toBe(409);
     expect(again.body.error.messageKey).toBe("transport.tripAlreadyEnded");
+
+    // One domain event per transition, none for the refused calls.
+    const events = await db("domain_events")
+      .where({ aggregate_id: trip })
+      .orderBy("created_at");
+    expect(events.map((e) => e.type)).toEqual(["trip.started", "trip.ended"]);
+    expect(events[0]).toMatchObject({
+      organization_id: orgId,
+      aggregate_type: "trip",
+      version: 1,
+    });
+    expect(events[0].payload).toMatchObject({
+      tripId: trip,
+      routeId: route,
+      siteId: siteA,
+      vehicleId: bus,
+      tripDate: "2026-12-01",
+      startedAt: started.body.data.startedAt,
+    });
+    expect(events[1].payload).toMatchObject({ auto: false });
+    expect(await db("domain_events").where({ aggregate_id: empty })).toEqual(
+      [],
+    );
   });
 
   it("starts only once when two requests race", async () => {
@@ -375,6 +398,12 @@ describe("trip lifecycle", () => {
       send("post", admin, `/api/trips/${trip}/start`),
     ]);
     expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(
+      await db("domain_events").where({
+        aggregate_id: trip,
+        type: "trip.started",
+      }),
+    ).toHaveLength(1);
   });
 
   it("lets the crew driver operate their trip but not cancel or reassign it", async () => {
@@ -425,6 +454,10 @@ describe("trip lifecycle", () => {
     const again = await send("post", admin, `/api/trips/${trip}/cancel`, {});
     expect(again.status).toBe(409);
     expect(again.body.error.messageKey).toBe("transport.tripAlreadyEnded");
+    const events = await db("domain_events").where({ aggregate_id: trip });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: "trip.cancelled" });
+    expect(events[0].payload).toMatchObject({ reason: "Strike" });
   });
 
   it("reassigns vehicle and crew, checking site, kind and status", async () => {

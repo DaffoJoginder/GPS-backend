@@ -356,6 +356,38 @@ describe("trip progress", () => {
       nextStopName: "Park",
     });
     expect(progress?.rooms).toContain(`route:${routeId}`);
+
+    // Domain events, written in the transaction that updated trip_stop_events.
+    const domain = await db("domain_events").orderBy("occurred_at");
+    expect(domain.map((e) => e.type)).toEqual([
+      "trip.stop.arrived",
+      "trip.stop.departed",
+    ]);
+    expect(domain[0]).toMatchObject({
+      organization_id: orgId,
+      aggregate_type: "trip",
+      aggregate_id: tripId,
+    });
+    expect(domain[0].payload).toMatchObject({
+      tripId,
+      routeId,
+      siteId,
+      vehicleId,
+      stopId: s1,
+      tripStopId: events[0].id,
+      sequence: 1,
+      arrivedAt: events[0].arrived_at.toISOString(),
+    });
+    expect(domain[1].payload).toMatchObject({
+      stopId: s1,
+      departedAt: events[0].departed_at.toISOString(),
+    });
+    // Redelivering the same fix (stale by now) emits nothing more.
+    await deliver(
+      "positions",
+      positionEvent(IMEI, ago(20), { lat: 28.6165, speedKmph: 25 }),
+    );
+    expect(await db("domain_events")).toHaveLength(2);
   });
 });
 

@@ -9,6 +9,12 @@ import { getDb } from "./core/db/index.js";
 import { notFoundHandler, errorHandler } from "./core/http/index.js";
 import { createRequestLogger } from "./core/logger/index.js";
 import { auditRequestContext } from "./core/audit/index.js";
+import {
+  createMetricsRegistry,
+  httpMetrics,
+  metricsHandler,
+  type MetricsRegistry,
+} from "./core/metrics/index.js";
 
 /** Routes whose JSON body may be up to 1 MB. */
 const BULK_JSON_PATHS = /^\/api\/trips\/[^/]+\/attendance\/batch$/;
@@ -19,11 +25,21 @@ const BULK_JSON_PATHS = /^\/api\/trips\/[^/]+\/attendance\/batch$/;
  */
 const RAW_BODY_PATHS = /^\/api\/(webhooks\/|files$)/;
 
-export function createApp(deps: { db?: Knex } & ApiDeps = {}) {
+export function createApp(
+  deps: { db?: Knex; metrics?: MetricsRegistry } & ApiDeps = {},
+) {
   const app = express();
+  const config = getConfig();
   // Behind a load balancer req.ip must be the client (per-IP throttles); TRUST_PROXY = hop count.
-  app.set("trust proxy", getConfig().trustProxy);
+  app.set("trust proxy", config.trustProxy);
   app.use(createRequestLogger());
+  if (config.metrics.enabled) {
+    // Prometheus: request count/latency by route pattern; GET /metrics sits
+    // outside /api, so the frontend's /api proxy never exposes it.
+    const registry = deps.metrics ?? createMetricsRegistry();
+    app.use(httpMetrics(registry));
+    app.get("/metrics", metricsHandler(registry, config.metrics.token));
+  }
   // IP + user agent for audit entries recorded anywhere in the request.
   app.use(auditRequestContext);
   app.use(helmet());

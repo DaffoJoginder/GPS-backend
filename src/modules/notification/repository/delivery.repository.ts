@@ -119,6 +119,33 @@ export class DeliveriesRepository {
     return updated > 0;
   }
 
+  /** Metrics (all organisations): unsent outbox rows by status, and the oldest one's age. */
+  async backlogAcrossOrgs(): Promise<{
+    pending: number;
+    sending: number;
+    failed: number;
+    oldestPendingSeconds: number;
+  }> {
+    const result = (await this.db.raw(
+      `SELECT count(*) FILTER (WHERE status = 'PENDING')::int AS pending,
+              count(*) FILTER (WHERE status = 'SENDING')::int AS sending,
+              count(*) FILTER (WHERE status = 'FAILED')::int AS failed,
+              COALESCE(EXTRACT(EPOCH FROM now() - min(created_at)
+                FILTER (WHERE status IN ('PENDING','SENDING'))), 0)::float8 AS age
+         FROM ${Tables.NOTIFICATION_DELIVERIES}
+        WHERE status IN ('PENDING','SENDING','FAILED')`,
+    )) as {
+      rows: { pending: number; sending: number; failed: number; age: number }[];
+    };
+    const row = result.rows[0];
+    return {
+      pending: row?.pending ?? 0,
+      sending: row?.sending ?? 0,
+      failed: row?.failed ?? 0,
+      oldestPendingSeconds: Math.max(0, Number(row?.age ?? 0)),
+    };
+  }
+
   /** Retention (all organisations): finished outbox rows older than `days`. */
   async purgeFinishedOlderThan(days: number): Promise<number> {
     return (await this.db(Tables.NOTIFICATION_DELIVERIES)

@@ -103,6 +103,27 @@ describe("TripScheduler.tick", () => {
       note: "transport.tripAutoEnded",
     });
     expect(ended.ended_at?.toISOString()).toBe(now.toISOString());
+
+    // Emitted in the tick's transaction.
+    const events = await db("domain_events").orderBy("type");
+    expect(
+      events.map((e) => [e.type, e.aggregate_id, e.organization_id]),
+    ).toEqual([
+      ["trip.ended", overdue, orgId],
+      ["trip.missed", late, orgId],
+    ]);
+    expect(events[0].payload).toMatchObject({
+      auto: true,
+      endedBy: null,
+      endedAt: now.toISOString(),
+    });
+    expect(events[1].payload).toMatchObject({
+      plannedStart: "2026-11-30T03:00:00.000Z",
+      markedAt: now.toISOString(),
+    });
+    // A second tick changes nothing and emits nothing.
+    await scheduler().tick(now);
+    expect(await db("domain_events")).toHaveLength(2);
   });
 
   it("does nothing while another instance holds the lock", async () => {

@@ -216,7 +216,7 @@ export class TelemetryRepository {
            WHERE l.vehicle_id = :vehicleId AND l.organization_id = :orgId) AS live,
          (SELECT json_build_object(
              'id', t.id, 'route_id', t.route_id, 'route_code', r.code, 'route_name', r.name,
-             'started_at', t.started_at,
+             'site_id', t.site_id, 'trip_date', t.trip_date, 'started_at', t.started_at,
              'stops', COALESCE((
                SELECT json_agg(json_build_object(
                  'id', e.id, 'stop_id', e.stop_id, 'sequence', e.sequence, 'name', s.name,
@@ -354,9 +354,58 @@ export class TelemetryRepository {
     });
   }
 
-  /** Runs `work` in a transaction with a repository bound to it. */
-  transaction<T>(work: (repo: TelemetryRepository) => Promise<T>): Promise<T> {
-    return this.db.transaction((trx) => work(new TelemetryRepository(trx)));
+  /**
+   * Retention: drops monthly `positions_YYYYMM` partitions whose month ends
+   * before the first day of (current UTC month − `months`). Only attached
+   * partitions of `positions` named by the worker's scheme qualify, so the
+   * DEFAULT partition and the current/next months are never touched. Takes
+   * the same lock as `ensurePartitions`, so it can't race a creation; call
+   * it inside a transaction. Returns the dropped partition names.
+   */
+  async dropPartitionsOlderThan(
+    months: number,
+    now: Date = new Date(),
+  ): Promise<string[]> {
+    const keep = Math.max(1, Math.floor(months));
+    const cutoff = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - keep, 1),
+    );
+    const cutoffKey =
+      cutoff.getUTCFullYear() * 100 + (cutoff.getUTCMonth() + 1);
+    await this.db.raw(
+      "SELECT pg_advisory_xact_lock(hashtextextended('positions_partitions', 7))",
+    );
+    const { rows } = (await this.db.raw(
+      `SELECT c.relname AS name
+         FROM pg_inherits i
+         JOIN pg_class c ON c.oid = i.inhrelid
+         JOIN pg_class p ON p.oid = i.inhparent
+        WHERE p.relname = ? AND p.relnamespace = c.relnamespace
+          AND p.relnamespace = to_regnamespace(current_schema())
+          AND c.relname ~ '^positions_[0-9]{6}$'
+        ORDER BY c.relname`,
+      [Tables.POSITIONS],
+    )) as { rows: { name: string }[] };
+    const dropped: string[] = [];
+    for (const { name } of rows) {
+      const key = Number(name.slice("positions_".length));
+      if (key >= cutoffKey) continue;
+      await this.db.raw("DROP TABLE IF EXISTS ??", [name]);
+      dropped.push(name);
+    }
+    return dropped;
+  }
+
+  /**
+   * Runs `work` in a transaction with a repository bound to it; `trx` is
+   * handed on for ports that write in the same transaction (domain events).
+   */
+  transaction<T>(
+    work: (repo: TelemetryRepository, trx: Knex) => Promise<T>,
+  ): Promise<T> {
+    return this.db.transaction((trx) =>
+      work(new TelemetryRepository(trx), trx),
+    );
   }
 
   /** Runs `work` only if no other instance holds `key` (skips otherwise). */
@@ -406,6 +455,8 @@ function toTrip(raw: Record<string, unknown>): RunningTrip {
     route_id: raw.route_id as string,
     route_code: raw.route_code as string,
     route_name: raw.route_name as string,
+    site_id: raw.site_id as string,
+    trip_date: raw.trip_date as string,
     started_at: date(raw.started_at),
     stops: ((raw.stops as Record<string, unknown>[]) ?? []).map((s) => ({
       id: s.id as string,

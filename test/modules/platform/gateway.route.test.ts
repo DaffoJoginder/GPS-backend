@@ -33,12 +33,22 @@ let ops: string;
 let gateway: Server;
 let gatewayUrl: string;
 let lastPath = "";
+const TOKEN = "test-gateway-admin-token";
 const app = () => createApp({ db });
 
 /** A stand-in for GPS-ProtocolServer's admin HTTP server. */
 function startFakeGateway(): Promise<void> {
   gateway = createServer((req, res) => {
     lastPath = req.url ?? "";
+    // Like the real gateway: everything but /health needs the admin token.
+    if (
+      !req.url?.startsWith("/health") &&
+      req.headers.authorization !== `Bearer ${TOKEN}`
+    ) {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "unauthorized" }));
+      return;
+    }
     const url = new URL(req.url ?? "/", "http://gw");
     const body =
       url.pathname === "/health"
@@ -66,7 +76,11 @@ beforeAll(async () => {
   await startFakeGateway();
 });
 beforeEach(async () => {
-  setConfig({ ...testConfig(), gatewayAdminUrl: gatewayUrl });
+  setConfig({
+    ...testConfig(),
+    gatewayAdminUrl: gatewayUrl,
+    gatewayAdminToken: TOKEN,
+  });
   await seedPlatformUser(db, "ops@bustrack.test", {
     role: "OPS",
     permissions: ["platform.device.manage"],
@@ -97,8 +111,19 @@ describe("gateway admin proxy (review C9)", () => {
   });
 
   it("validates the stream and count", async () => {
-    expect((await get("/events?stream=lbs")).status).toBe(400);
+    expect((await get("/events?stream=bogus")).status).toBe(400);
     expect((await get("/events?count=500")).status).toBe(400);
+  });
+
+  it("sends the admin token and relays the lbs stream", async () => {
+    const lbs = await get("/events?stream=lbs&count=5");
+    expect(lbs.status).toBe(200);
+    expect(lastPath).toBe("/events?stream=lbs&count=5");
+
+    setConfig({ ...testConfig(), gatewayAdminUrl: gatewayUrl });
+    const noToken = await get("/metrics");
+    expect(noToken.status).toBe(502);
+    expect(noToken.body.error.messageKey).toBe("platform.gatewayUnavailable");
   });
 
   it("says when the gateway isn't configured or doesn't answer", async () => {

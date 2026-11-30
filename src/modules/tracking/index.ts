@@ -7,6 +7,10 @@ import type {
   RoomAuthorizer,
 } from "../../core/realtime/index.js";
 import type { Redis, RedisKeys } from "../../core/redis/index.js";
+import {
+  outboxEventPublisher,
+  type EventPublisher,
+} from "../../core/events/index.js";
 import { TelemetryRepository } from "./repository/telemetry.repository.js";
 import { TrackingRepository } from "./repository/tracking.repository.js";
 import {
@@ -25,6 +29,10 @@ export { createTrackingRouter } from "./route/index.js";
 export { liveState, liveStateSql } from "./lib/movement.js";
 export type { LiveState } from "./lib/movement.js";
 export { TelemetryWorker } from "./telemetry/telemetry-worker.js";
+export {
+  createTripRealtimeSubscriber,
+  TRIP_REALTIME_MAX_AGE_SECONDS,
+} from "./trip-realtime.subscriber.js";
 export type { TelemetryStats } from "./telemetry/telemetry-worker.js";
 export { NO_LBS_LOCATOR, NO_TELEMETRY_OBSERVER } from "./telemetry/ports.js";
 export type {
@@ -66,6 +74,24 @@ export function createTrackingRoomAuthorizer(db: Knex): RoomAuthorizer {
   return { canJoin: (actor, room) => access.canJoin(actor, room) };
 }
 
+/**
+ * Maintenance job (E0.6): drops monthly `positions` partitions older than
+ * `months` (current UTC month excluded from the count; never the current or
+ * future months, never DEFAULT). 0 disables it.
+ */
+export function positionsRetentionJob(months: number) {
+  return {
+    name: "positions-partitions",
+    async run(trx: Knex): Promise<number> {
+      if (months <= 0) return 0;
+      const dropped = await new TelemetryRepository(
+        trx,
+      ).dropPartitionsOlderThan(months);
+      return dropped.length;
+    },
+  };
+}
+
 /** Logs stored alarms (scripts, tests); worker.ts wires the alert module's sink. */
 export function logAlarmSink(logger: Logger): DeviceAlarmSink {
   return {
@@ -93,6 +119,7 @@ export function createTelemetryWorker(deps: {
   alarmSink?: DeviceAlarmSink;
   lbsLocator?: LbsLocator;
   observer?: TelemetryObserver;
+  events?: EventPublisher;
   now?: () => Date;
 }): TelemetryWorker {
   return new TelemetryWorker({
@@ -105,6 +132,7 @@ export function createTelemetryWorker(deps: {
     alarmSink: deps.alarmSink ?? logAlarmSink(deps.logger),
     lbsLocator: deps.lbsLocator ?? NO_LBS_LOCATOR,
     observer: deps.observer ?? NO_TELEMETRY_OBSERVER,
+    events: deps.events ?? outboxEventPublisher,
     now: deps.now,
   });
 }

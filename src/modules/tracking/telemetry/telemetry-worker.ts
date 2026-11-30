@@ -10,6 +10,11 @@ import {
   type RedisKeys,
   type StreamMessage,
 } from "../../../core/redis/index.js";
+import {
+  domainEvent,
+  type DomainEvent,
+  type EventPublisher,
+} from "../../../core/events/index.js";
 import { haversineMeters, localDate } from "../lib/geo.js";
 import {
   classifyMovement,
@@ -70,6 +75,8 @@ export interface TelemetryWorkerDeps {
   alarmSink: DeviceAlarmSink;
   lbsLocator: LbsLocator;
   observer: TelemetryObserver;
+  /** `trip.stop.arrived` / `trip.stop.departed`, written in the vehicle's transaction. */
+  events: EventPublisher;
   now?: () => Date;
 }
 
@@ -483,7 +490,7 @@ export class TelemetryWorker {
     const vehicleId = target.vehicleId!;
     const rejected = new Set<FixInput>();
 
-    return this.deps.repo.transaction(async (repo) => {
+    return this.deps.repo.transaction(async (repo, trx) => {
       const { live, trip } = await repo.lockAndReadVehicle(orgId, vehicleId);
       const lastGpsAt = live?.gps_recorded_at ?? null;
       let previous: Fix | null =
@@ -573,6 +580,11 @@ export class TelemetryWorker {
           orgId,
           [...changedStops].map(fromTracked(trip)),
         );
+        // Same transaction as trip_stop_events: a rollback emits nothing,
+        // and a replayed fix is stale by then, so nothing is emitted twice.
+        for (const event of stopEvents(orgId, vehicleId, trip, changedStops)) {
+          await this.deps.events.publish(trx, event);
+        }
       }
       this.stats.liveUpdates += 1;
 
@@ -940,6 +952,25 @@ export class TelemetryWorker {
     });
   }
 
+  /** Per stream: consumer-group pending and lag, and dead-letter length (metrics). */
+  async streamStats(): Promise<
+    {
+      stream: string;
+      group: string;
+      pending: number;
+      lag: number | null;
+      deadLetters: number;
+    }[]
+  > {
+    return Promise.all(
+      Object.values(this.groups).map(async (g) => ({
+        stream: g.opts.stream,
+        group: g.opts.group,
+        ...(await g.stats()),
+      })),
+    );
+  }
+
   // --- maintenance -------------------------------------------------------------
 
   async ensurePartitions(): Promise<void> {
@@ -951,6 +982,52 @@ export class TelemetryWorker {
       this.deps.logger.error({ err }, "creating positions partitions failed");
     }
   }
+}
+
+/** Arrivals and departures among the stops this batch changed (skips emit nothing). */
+function stopEvents(
+  orgId: string,
+  vehicleId: string,
+  trip: RunningTrip,
+  changed: Set<TrackedStop>,
+): DomainEvent[] {
+  const events: DomainEvent[] = [];
+  for (const stop of [...changed].sort((a, b) => a.sequence - b.sequence)) {
+    const before = trip.stops.find((s) => s.id === stop.id)!;
+    const payload = {
+      tripId: trip.id,
+      routeId: trip.route_id,
+      siteId: trip.site_id,
+      vehicleId,
+      tripDate: trip.trip_date,
+      tripStopId: stop.id,
+      stopId: before.stop_id,
+      sequence: stop.sequence,
+      scheduledAt: stop.scheduledAt.toISOString(),
+      delaySeconds: stop.delaySeconds,
+    };
+    if (!before.arrived_at && stop.arrivedAt) {
+      events.push(
+        domainEvent("trip.stop.arrived", {
+          orgId,
+          aggregateId: trip.id,
+          occurredAt: stop.arrivedAt,
+          payload: { ...payload, arrivedAt: stop.arrivedAt.toISOString() },
+        }),
+      );
+    }
+    if (!before.departed_at && stop.departedAt) {
+      events.push(
+        domainEvent("trip.stop.departed", {
+          orgId,
+          aggregateId: trip.id,
+          occurredAt: stop.departedAt,
+          payload: { ...payload, departedAt: stop.departedAt.toISOString() },
+        }),
+      );
+    }
+  }
+  return events;
 }
 
 function toTracked(stop: RunningTripStop): TrackedStop {

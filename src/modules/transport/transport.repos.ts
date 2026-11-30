@@ -1,4 +1,8 @@
 import type { Knex } from "knex";
+import {
+  bindEventPublisher,
+  type BoundEventPublisher,
+} from "../../core/events/index.js";
 import { OrganizationsRepository } from "../auth/index.js";
 import {
   StaffRepository,
@@ -29,6 +33,8 @@ export interface TransportRepos {
   staff: StaffRepository;
   crew: VehicleStaffRepository;
   orgs: OrganizationsRepository;
+  /** Domain events (trip.started …), written with the same Knex as the change. */
+  events: BoundEventPublisher;
 }
 
 export function createTransportRepos(db: Knex): TransportRepos {
@@ -45,5 +51,6 @@ export function createTransportRepos(db: Knex): TransportRepos {
     staff: new StaffRepository(db),
     crew: new VehicleStaffRepository(db),
     orgs: new OrganizationsRepository(db),
+    events: bindEventPublisher(db),
   };
 }

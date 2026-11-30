@@ -13,6 +13,13 @@ export { REPORTS, REPORT_CODES, MAX_REPORT_DAYS } from "./report.catalogue.js";
 export { csvField } from "./csv.js";
 export { ExportJobsRepository } from "./repository/index.js";
 
+/** Metrics: unfinished export jobs across organisations. */
+export function exportQueueDepth(
+  db: Knex,
+): Promise<{ queued: number; running: number }> {
+  return createReportRepos(db).jobs.queueDepthAcrossOrgs();
+}
+
 /** The export loop worker.ts runs (also used by tests to drain the queue). */
 export function createExportWorker(deps: {
   db: Knex;

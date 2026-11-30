@@ -435,6 +435,21 @@ describe("status (power, battery) and cooldown", () => {
     // Cut again inside the 300 s cooldown: suppressed.
     await deliver("status", status(ago(70), { externalPower: false }));
     expect(await alerts("POWER_CUT")).toHaveLength(1);
+
+    // One raise (the bump emits nothing) and one auto-resolution.
+    const events = await db("domain_events")
+      .where({ aggregate_id: rows[0].id })
+      .orderBy("created_at");
+    expect(events.map((e) => e.type)).toEqual([
+      "alert.raised",
+      "alert.resolved",
+    ]);
+    expect(events[0].payload).toMatchObject({
+      alertType: "POWER_CUT",
+      severity: "CRITICAL",
+      vehicleId: rows[0].vehicle_id,
+    });
+    expect(events[1].payload).toMatchObject({ auto: true, resolvedBy: null });
   });
 
   it("raises low battery under the threshold and resolves it with hysteresis", async () => {
@@ -472,6 +487,11 @@ describe("offline sweep", () => {
       status: "RESOLVED",
       auto_resolved: true,
     });
+    expect(
+      (await db("domain_events").where({ aggregate_id: row.id })).map(
+        (e) => e.type,
+      ),
+    ).toEqual(expect.arrayContaining(["alert.raised", "alert.resolved"]));
   });
 
   it("skips trackers silent longer than the max age and honours a site rule's duration", async () => {

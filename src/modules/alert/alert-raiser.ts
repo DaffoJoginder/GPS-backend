@@ -19,6 +19,7 @@ import {
   createTransactionRunner,
   type TransactionRunner,
 } from "../../core/repository/index.js";
+import { alertRaised } from "./alert-events.js";
 import { toAlertView, type AlertRow, type AlertView } from "./alert.model.js";
 import { createAlertRepos, type AlertRepos } from "./alert.repos.js";
 import type { AlertSource, AlertType } from "./alert-types.js";
@@ -58,7 +59,8 @@ export type RaiseOutcome =
  * - non-SOS raises for one (vehicle, type) are serialised by an advisory
  *   lock; an unresolved one is bumped, a resolved one within the cooldown
  *   suppresses (decideRaise);
- * - the alert, its inbox rows and outbox rows commit together; realtime
+ * - the alert, its `alert.raised` domain event, its inbox rows and outbox
+ *   rows commit together; realtime
  *   pushes go out after the commit (best effort — clients also poll).
  */
 interface RaiseRepos extends AlertRepos {
@@ -178,6 +180,7 @@ export class AlertRaiser {
       const again = await repos.alerts.findByDedupe(orgId, input.dedupeKey);
       return { kind: "existing", alert: again! };
     }
+    await repos.events.publish(alertRaised(created));
 
     const notified = await repos.notifier.notify({
       orgId,

@@ -5,9 +5,11 @@ import {
   type Actor,
 } from "../../core/authorization/index.js";
 import { HttpError, toListResult } from "../../core/http/index.js";
+import type { TransactionRunner } from "../../core/repository/index.js";
 import { MessageKey } from "../../i18n/message-keys.js";
 import { dateInZone } from "../transport/index.js";
 import { reaches } from "./alert-access.js";
+import { alertResolved } from "./alert-events.js";
 import type { AlertRaiser } from "./alert-raiser.js";
 import { toAlertView, type AlertView } from "./alert.model.js";
 import type { AlertRepos } from "./alert.repos.js";
@@ -17,6 +19,7 @@ import type { ListQuery, SosInput } from "./alert.validation.js";
 export class AlertService {
   constructor(
     private readonly repos: AlertRepos,
+    private readonly transaction: TransactionRunner<AlertRepos>,
     private readonly raiser: AlertRaiser,
     private readonly now: () => Date = () => new Date(),
   ) {}
@@ -77,19 +80,27 @@ export class AlertService {
   async resolve(actor: Actor, id: string, note?: string): Promise<AlertView> {
     const orgId = getActorOrgId(actor);
     const row = await this.load(actor, id, "alert.acknowledge");
-    if (
-      !(await this.repos.alerts.resolve(orgId, id, actor.userId, note || null))
-    ) {
-      throw new HttpError(409, MessageKey.ALERT_ALREADY_RESOLVED);
-    }
-    await this.repos.audit.record({
-      orgId,
-      actor: auditActor(actor),
-      action: "ALERT_RESOLVED",
-      entityType: "alert",
-      entityId: id,
-      data: { type: row.type, vehicleId: row.vehicle_id },
+    // The resolution, its audit entry and `alert.resolved` commit together.
+    const resolved = await this.transaction(async (repos) => {
+      if (
+        !(await repos.alerts.resolve(orgId, id, actor.userId, note || null))
+      ) {
+        return false;
+      }
+      await repos.audit.record({
+        orgId,
+        actor: auditActor(actor),
+        action: "ALERT_RESOLVED",
+        entityType: "alert",
+        entityId: id,
+        data: { type: row.type, vehicleId: row.vehicle_id },
+      });
+      await repos.events.publish(
+        alertResolved(row, { at: this.now(), auto: false, by: actor.userId }),
+      );
+      return true;
     });
+    if (!resolved) throw new HttpError(409, MessageKey.ALERT_ALREADY_RESOLVED);
     await this.raiser.announceUpdated(orgId, [id]);
     return this.get(actor, id);
   }

@@ -109,8 +109,8 @@ export class TripsRepository extends TenantRepository<Trip> {
 
   // --- Scheduler: across organisations, by explicit name -------------------
 
-  /** SCHEDULED trips whose planned start is before `cutoff` become MISSED. */
-  async markMissedAcrossOrgs(cutoff: Date, note: string): Promise<number> {
+  /** SCHEDULED trips whose planned start is before `cutoff` become MISSED; returns them. */
+  async markMissedAcrossOrgs(cutoff: Date, note: string): Promise<Trip[]> {
     return (await this.db(this.table)
       .where({ status: "SCHEDULED" })
       .where("planned_start", "<", cutoff)
@@ -118,15 +118,16 @@ export class TripsRepository extends TenantRepository<Trip> {
         status: "MISSED",
         note,
         updated_at: this.db.fn.now(),
-      })) as number;
+      })
+      .returning("*")) as Trip[];
   }
 
-  /** IN_PROGRESS trips whose planned end is before `cutoff` are completed. */
+  /** IN_PROGRESS trips whose planned end is before `cutoff` are completed; returns them. */
   async autoEndAcrossOrgs(
     cutoff: Date,
     now: Date,
     note: string,
-  ): Promise<number> {
+  ): Promise<Trip[]> {
     return (await this.db(this.table)
       .where({ status: "IN_PROGRESS" })
       .where("planned_end", "<", cutoff)
@@ -135,6 +136,7 @@ export class TripsRepository extends TenantRepository<Trip> {
         ended_at: now,
         note,
         updated_at: this.db.fn.now(),
-      })) as number;
+      })
+      .returning("*")) as Trip[];
   }
 }

@@ -8,6 +8,7 @@ import type {
   TelemetryObserver,
   VehicleFixes,
 } from "../tracking/index.js";
+import { alertResolved } from "./alert-events.js";
 import type { AlertRaiser } from "./alert-raiser.js";
 import { createAlertRepos } from "./alert.repos.js";
 import {
@@ -38,6 +39,8 @@ const ALARM_CATCHUP_BATCH = 100;
 export class AlertEngine implements TelemetryObserver, DeviceAlarmSink {
   private timer: NodeJS.Timeout | null = null;
   private sweeping: Promise<void> | null = null;
+  /** When the last sweep finished (metrics), whether or not it held the lock. */
+  lastSweepAt: Date | null = null;
 
   constructor(
     private readonly db: Knex,
@@ -122,7 +125,7 @@ export class AlertEngine implements TelemetryObserver, DeviceAlarmSink {
   }
 
   async onStatus(statuses: ObservedStatus[]): Promise<void> {
-    const { engine, alerts } = createAlertRepos(this.db);
+    const { engine } = createAlertRepos(this.db);
     for (const status of statuses) {
       const resolved: string[] = [];
       const battery = await engine.rulesForVehicle(
@@ -170,11 +173,25 @@ export class AlertEngine implements TelemetryObserver, DeviceAlarmSink {
             rule: type === "LOW_BATTERY" ? batteryRule : undefined,
           });
         } else if (verdict === "resolve") {
-          const rows = await alerts.autoResolve(
-            status.orgId,
-            status.vehicleId,
-            type,
-          );
+          // The auto-resolution and its `alert.resolved` events commit together.
+          const rows = await this.db.transaction(async (trx) => {
+            const repos = createAlertRepos(trx);
+            const done = await repos.alerts.autoResolve(
+              status.orgId,
+              status.vehicleId,
+              type,
+            );
+            for (const row of done) {
+              await repos.events.publish(
+                alertResolved(row, {
+                  at: row.resolved_at ?? status.statusAt,
+                  auto: true,
+                  by: null,
+                }),
+              );
+            }
+            return done;
+          });
           resolved.push(...rows.map((r) => r.id));
         }
       }
@@ -215,7 +232,9 @@ export class AlertEngine implements TelemetryObserver, DeviceAlarmSink {
     this.timer = setInterval(() => {
       if (this.sweeping) return;
       this.sweeping = this.sweep()
-        .then(() => undefined)
+        .then(() => {
+          this.lastSweepAt = new Date();
+        })
         .catch((err: unknown) =>
           this.logger.warn({ err }, "alert sweep failed"),
         )
@@ -254,8 +273,19 @@ export class AlertEngine implements TelemetryObserver, DeviceAlarmSink {
     const d = TYPE_DEFAULTS.DEVICE_OFFLINE;
     result.ran = await createAlertRepos(this.db).engine.exclusively(
       SWEEP_LOCK,
-      async (engine) => {
-        recovered = await engine.resolveOfflineRecovered();
+      async (engine, trx) => {
+        const rows = await engine.resolveOfflineRecovered();
+        const events = createAlertRepos(trx).events;
+        for (const row of rows) {
+          await events.publish(
+            alertResolved(row, {
+              at: row.resolved_at ?? new Date(),
+              auto: true,
+              by: null,
+            }),
+          );
+        }
+        recovered = rows;
         candidates = await engine.offlineCandidates(
           d.durationSeconds!,
           d.durationMin!,

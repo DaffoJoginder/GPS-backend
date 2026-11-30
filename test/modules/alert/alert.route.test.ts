@@ -207,6 +207,20 @@ describe("acknowledge and resolve", () => {
         .messageKey,
     ).toBe("alert.alreadyResolved");
 
+    const resolvedEvents = await db("domain_events").where({
+      aggregate_id: alertA,
+    });
+    expect(resolvedEvents).toHaveLength(1);
+    expect(resolvedEvents[0]).toMatchObject({
+      type: "alert.resolved",
+      aggregate_type: "alert",
+    });
+    expect(resolvedEvents[0].payload).toMatchObject({
+      alertId: alertA,
+      auto: false,
+      resolvedBy: users.admin,
+    });
+
     const updates = bus.published.filter((e) => e.type === "alert.updated");
     expect(updates).toHaveLength(2);
     expect(updates[0].rooms.sort()).toEqual(

@@ -14,6 +14,7 @@ import type { TransactionRunner } from "../../core/repository/index.js";
 import { MessageKey } from "../../i18n/message-keys.js";
 import { dateInZone, daysBetween, isKnownZone } from "./clock.js";
 import { assertTripAccess, type TripAction } from "./trip-access.js";
+import { tripCancelled, tripEnded, tripStarted } from "./trip-events.js";
 import { generateTrips } from "./trip-generation.js";
 import {
   MAX_GENERATE_DAYS,
@@ -223,24 +224,31 @@ export class TripsService {
     if (trip.status === "SCHEDULED" && !trip.vehicle_id) {
       throw new HttpError(409, MessageKey.TRANSPORT_TRIP_NO_VEHICLE);
     }
-    const started = await this.repos.trips.transition(
-      orgId,
-      trip.id,
-      ["SCHEDULED"],
-      { status: "IN_PROGRESS", started_at: new Date() },
-    );
+    // The transition and its domain event commit together.
+    const started = await this.transaction(async (repos) => {
+      const row = await repos.trips.transition(orgId, trip.id, ["SCHEDULED"], {
+        status: "IN_PROGRESS",
+        started_at: new Date(),
+      });
+      if (row) await repos.events.publish(tripStarted(row, actor.userId));
+      return row;
+    });
     if (!started) return this.conflict(orgId, trip.id);
     return this.toDetail(orgId, started);
   }
 
   async end(actor: Actor, id: string): Promise<TripDetail> {
     const { orgId, trip } = await this.load(actor, id, "operate");
-    const ended = await this.repos.trips.transition(
-      orgId,
-      trip.id,
-      ["IN_PROGRESS"],
-      { status: "COMPLETED", ended_at: new Date() },
-    );
+    const ended = await this.transaction(async (repos) => {
+      const row = await repos.trips.transition(
+        orgId,
+        trip.id,
+        ["IN_PROGRESS"],
+        { status: "COMPLETED", ended_at: new Date() },
+      );
+      if (row) await repos.events.publish(tripEnded(row, actor.userId, false));
+      return row;
+    });
     if (!ended) return this.conflict(orgId, trip.id);
     return this.toDetail(orgId, ended);
   }
@@ -251,16 +259,20 @@ export class TripsService {
     body: CancelTripBody,
   ): Promise<TripDetail> {
     const { orgId, trip } = await this.load(actor, id, "manage");
-    const cancelled = await this.repos.trips.transition(
-      orgId,
-      trip.id,
-      OPEN_TRIP_STATUSES,
-      {
-        status: "CANCELLED",
-        ended_at: new Date(),
-        cancel_reason: body.reason ?? null,
-      },
-    );
+    const cancelled = await this.transaction(async (repos) => {
+      const row = await repos.trips.transition(
+        orgId,
+        trip.id,
+        OPEN_TRIP_STATUSES,
+        {
+          status: "CANCELLED",
+          ended_at: new Date(),
+          cancel_reason: body.reason ?? null,
+        },
+      );
+      if (row) await repos.events.publish(tripCancelled(row, actor.userId));
+      return row;
+    });
     if (!cancelled) {
       throw new HttpError(409, MessageKey.TRANSPORT_TRIP_ALREADY_ENDED);
     }

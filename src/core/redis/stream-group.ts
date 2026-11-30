@@ -171,6 +171,40 @@ export class StreamGroup {
     return result;
   }
 
+  /**
+   * Metrics: this group's pending count (delivered, not acked), lag (entries
+   * not yet delivered to the group; null when the server can't tell) and
+   * the dead-letter stream's length. Zeros when the stream doesn't exist.
+   */
+  async stats(): Promise<{
+    pending: number;
+    lag: number | null;
+    deadLetters: number;
+  }> {
+    let pending = 0;
+    let lag: number | null = 0;
+    try {
+      const groups = (await this.redis.xinfo(
+        "GROUPS",
+        this.opts.stream,
+      )) as unknown[][];
+      for (const raw of groups) {
+        const info = new Map<string, unknown>();
+        for (let i = 0; i + 1 < raw.length; i += 2) {
+          info.set(String(raw[i]), raw[i + 1]);
+        }
+        if (info.get("name") !== this.opts.group) continue;
+        pending = Number(info.get("pending") ?? 0);
+        const value = info.get("lag");
+        lag = value === null || value === undefined ? null : Number(value);
+      }
+    } catch (error) {
+      if (!(error as Error).message.includes("no such key")) throw error;
+    }
+    const deadLetters = await this.redis.xlen(this.opts.deadLetterStream);
+    return { pending, lag, deadLetters };
+  }
+
   private async entry(id: string): Promise<StreamMessage | undefined> {
     const entries = (await this.redis.xrange(this.opts.stream, id, id)) as [
       string,

@@ -1,6 +1,8 @@
 // The telemetry worker: its own process (npm run worker / node dist/worker.js),
 // scaled independently of the API. Consumes the gateway's Valkey streams into
-// Postgres and publishes live events for the API's sockets.
+// Postgres and publishes live events for the API's sockets; also dispatches
+// domain events to subscribers, sends notifications, runs report exports and
+// retention jobs, and serves Prometheus metrics on WORKER_METRICS_PORT.
 import "dotenv/config";
 import { loadConfig, setConfig } from "./config.js";
 import { createDb } from "./core/db/index.js";
@@ -17,7 +19,18 @@ import { createSmsProvider } from "./core/sms/index.js";
 import { createAlertEngine } from "./modules/alert/index.js";
 import { createDeliveryWorker } from "./modules/notification/index.js";
 import { createEntitlementsProvider } from "./modules/platform/index.js";
-import { createTelemetryWorker } from "./modules/tracking/index.js";
+import {
+  createTelemetryWorker,
+  createTripRealtimeSubscriber,
+  positionsRetentionJob,
+} from "./modules/tracking/index.js";
+import {
+  DomainEventDispatcher,
+  SubscriberRegistry,
+  domainEventRetentionJob,
+} from "./core/events/index.js";
+import { startMetricsServer } from "./core/metrics/index.js";
+import { createWorkerMetrics } from "./worker-metrics.js";
 import { createFileStorage } from "./core/storage/index.js";
 import { notificationRetentionJob } from "./modules/notification/index.js";
 import {
@@ -95,7 +108,22 @@ const maintenance = config.maintenance.enabled
         rateLimitCleanupJob,
         notificationRetentionJob(config.maintenance.notificationRetentionDays),
         exportRetentionJob(storage),
+        domainEventRetentionJob(config.maintenance.domainEventRetentionDays),
+        positionsRetentionJob(config.maintenance.positionsRetentionMonths),
       ],
+    })
+  : null;
+
+// Domain events (transactional outbox): modules export their subscribers
+// and they are registered here, so core never imports a module.
+const subscribers = new SubscriberRegistry().register(
+  createTripRealtimeSubscriber(publisher),
+);
+const dispatcher = config.domainEvents.enabled
+  ? new DomainEventDispatcher(db, subscribers, logger, {
+      intervalMs: config.domainEvents.intervalMs,
+      batchSize: config.domainEvents.batchSize,
+      maxAttempts: config.domainEvents.maxAttempts,
     })
   : null;
 
@@ -114,11 +142,43 @@ alertEngine.start();
 delivery?.start();
 exports?.start();
 maintenance?.start();
+dispatcher?.start();
+
+const metricsServer =
+  config.metrics.workerPort > 0
+    ? await startMetricsServer({
+        registry: createWorkerMetrics({
+          db,
+          telemetry: worker,
+          dispatcher,
+          delivery,
+          exports,
+          jobs: {
+            maintenance: () => maintenance?.lastRunAt ?? null,
+            "alert-sweep": () => alertEngine.lastSweepAt,
+          },
+        }),
+        port: config.metrics.workerPort,
+        host: config.metrics.workerHost,
+        token: config.metrics.token,
+      })
+    : null;
+if (metricsServer) {
+  logger.info(
+    { port: config.metrics.workerPort },
+    "worker metrics listening on /metrics",
+  );
+}
 
 const statsTimer = setInterval(
   () =>
     logger.info(
-      { ...worker.stats, delivery: delivery?.stats, exports: exports?.stats },
+      {
+        ...worker.stats,
+        delivery: delivery?.stats,
+        exports: exports?.stats,
+        domainEvents: dispatcher?.stats,
+      },
       "telemetry stats",
     ),
   60_000,
@@ -132,6 +192,8 @@ async function shutdown(signal: string) {
   await delivery?.stop();
   await exports?.stop();
   await maintenance?.stop();
+  await dispatcher?.stop();
+  metricsServer?.close();
   await closeRedis(redis);
   await db.destroy();
   process.exit(0);

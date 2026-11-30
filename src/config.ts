@@ -50,6 +50,12 @@ export interface Config {
    * by the browser. Null when unset: the gateway screens say so.
    */
   gatewayAdminUrl: string | null;
+  /**
+   * Bearer token for the gateway admin HTTP; must equal the gateway's
+   * ADMIN_TOKEN. Null when unset: the gateway then answers 401 to everything
+   * except /health, which the proxy reports as unavailable.
+   */
+  gatewayAdminToken: string | null;
   /** Address search for site map pins (`GET /api/sites/geocode`). */
   geocoder: GeocoderConfig;
   /** In-process trip job (generation, missed/auto-end); server.ts starts it. */
@@ -64,7 +70,32 @@ export interface Config {
   reports: ReportsConfig;
   /** Retention / cleanup jobs (worker, one instance at a time). */
   maintenance: MaintenanceConfig;
+  /** Domain-event dispatcher (worker). */
+  domainEvents: DomainEventsConfig;
+  /** Prometheus endpoints: API `/metrics`, worker `WORKER_METRICS_PORT`. */
+  metrics: MetricsConfig;
   auth: AuthConfig;
+}
+
+export interface DomainEventsConfig {
+  /** Run the dispatcher in this worker. */
+  enabled: boolean;
+  intervalMs: number;
+  /** Events fanned out and deliveries claimed per poll. */
+  batchSize: number;
+  /** Attempts before a delivery is DEAD. */
+  maxAttempts: number;
+}
+
+export interface MetricsConfig {
+  /** Serve GET /metrics on the API port. */
+  enabled: boolean;
+  /** Bearer token both endpoints require; null = open (keep them on a private network). */
+  token: string | null;
+  /** Worker metrics port; 0 = off. */
+  workerPort: number;
+  /** Interface the worker metrics server binds to. */
+  workerHost: string;
 }
 
 export interface StorageConfig {
@@ -91,6 +122,10 @@ export interface MaintenanceConfig {
   intervalSeconds: number;
   /** Inbox rows (and finished outbox rows) older than this are deleted. */
   notificationRetentionDays: number;
+  /** Delivered domain events older than this are deleted (DEAD ones are kept). */
+  domainEventRetentionDays: number;
+  /** Monthly `positions` partitions older than this many months are dropped; 0 = never. */
+  positionsRetentionMonths: number;
 }
 
 export interface RedisConfig {
@@ -331,6 +366,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       ),
     },
     gatewayAdminUrl: gatewayAdminUrl?.replace(/\/+$/, "") ?? null,
+    gatewayAdminToken: env.GATEWAY_ADMIN_TOKEN?.trim() || null,
     geocoder: {
       provider: oneOf(
         env,
@@ -418,6 +454,31 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         "NOTIFICATION_RETENTION_DAYS",
         90,
       ),
+      domainEventRetentionDays: positiveInt(
+        env,
+        "DOMAIN_EVENTS_RETENTION_DAYS",
+        7,
+      ),
+      positionsRetentionMonths: nonNegativeInt(
+        env,
+        "POSITIONS_RETENTION_MONTHS",
+        12,
+      ),
+    },
+    domainEvents: {
+      enabled: bool(env, "DOMAIN_EVENTS_ENABLED", true),
+      intervalMs: Math.max(
+        200,
+        positiveInt(env, "DOMAIN_EVENTS_INTERVAL_MS", 1000),
+      ),
+      batchSize: positiveInt(env, "DOMAIN_EVENTS_BATCH", 100),
+      maxAttempts: positiveInt(env, "DOMAIN_EVENTS_MAX_ATTEMPTS", 8),
+    },
+    metrics: {
+      enabled: bool(env, "METRICS_ENABLED", true),
+      token: env.METRICS_TOKEN?.trim() || null,
+      workerPort: nonNegativeInt(env, "WORKER_METRICS_PORT", 9464),
+      workerHost: env.WORKER_METRICS_HOST?.trim() || "0.0.0.0",
     },
     auth: {
       jwtAccessSecret,

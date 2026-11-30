@@ -56,6 +56,8 @@ export async function cleanDb(db: Knex): Promise<void> {
   await db("roles").whereNotNull("organization_id").del();
   await db("notification_templates").whereNotNull("organization_id").del();
   for (const table of [
+    "domain_event_deliveries",
+    "domain_events",
     "audit_logs",
     "files",
     "report_export_jobs",

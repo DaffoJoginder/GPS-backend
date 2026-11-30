@@ -4,6 +4,7 @@ import { createAuthDeps, createRealtimeAuthorizer } from "./api.router.js";
 import { createApp } from "./app.js";
 import { loadConfig, setConfig } from "./config.js";
 import { createDb } from "./core/db/index.js";
+import { createMetricsRegistry } from "./core/metrics/index.js";
 import { getLogger } from "./core/logger/index.js";
 import {
   attachRealtime,
@@ -21,9 +22,12 @@ const keys = redisKeys(config.redis.keyPrefix);
 const redis = createRedis(config.redis.url);
 const logger = getLogger();
 
+// Prometheus registry for GET /metrics (HTTP metrics + the trip scheduler).
+const metrics = createMetricsRegistry();
 const server = createServer(
   createApp({
     db,
+    metrics,
     deviceDirectory: new ValkeyDeviceDirectory(redis, keys),
     // Alerts acknowledged/resolved and field SOS reach every instance's sockets.
     realtimePublisher: new ValkeyRealtimePublisher(redis, keys),
@@ -51,6 +55,20 @@ const scheduler = config.tripScheduler.enabled
   ? createTripScheduler(db, logger, config.tripScheduler.intervalSeconds * 1000)
   : null;
 scheduler?.start();
+if (scheduler) {
+  const lastRun = metrics.gauge(
+    "bustrack_job_last_run_timestamp_seconds",
+    "Unix time a background loop last finished a run in this process.",
+  );
+  metrics.collect(() => {
+    if (scheduler.lastRunAt) {
+      lastRun.set(
+        { job: "trip-scheduler" },
+        Math.floor(scheduler.lastRunAt.getTime() / 1000),
+      );
+    }
+  });
+}
 
 async function shutdown(signal: string) {
   logger.info({ signal }, "shutting down");

@@ -29,6 +29,8 @@ export type MaintenanceResult = Record<string, number | "skipped" | "failed">;
 export class MaintenanceScheduler {
   private timer: NodeJS.Timeout | null = null;
   private running: Promise<unknown> | null = null;
+  /** When the last run finished (metrics). */
+  lastRunAt: Date | null = null;
 
   constructor(
     private readonly db: Knex,
@@ -73,6 +75,7 @@ export class MaintenanceScheduler {
       }
     }
     this.logger.info({ result }, "maintenance run");
+    this.lastRunAt = new Date();
     return result;
   }
 }

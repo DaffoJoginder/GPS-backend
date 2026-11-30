@@ -103,7 +103,10 @@ export function createPlatformRouter(
   );
   router.use(
     "/gateway",
-    createGatewayRouter(guards, new GatewayService(config.gatewayAdminUrl)),
+    createGatewayRouter(
+      guards,
+      new GatewayService(config.gatewayAdminUrl, config.gatewayAdminToken),
+    ),
   );
   return router;
 }
