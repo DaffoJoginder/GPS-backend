@@ -1,0 +1,58 @@
+// The one place a Postgres table name is spelled as a string literal for app
+// code. Every repository references a table through this constant.
+// Migrations are the one exception: knex dynamically `import()`s migration
+// files at runtime, which bypasses Vite's module graph under Vitest, and
+// migrations are frozen history once merged — so they spell the literal
+// themselves. Add an entry here in the same change as the table's migration.
+export const Tables = {
+  ORGANIZATIONS: "organizations",
+  SITES: "sites",
+  USERS: "users",
+  PLATFORM_USERS: "platform_users",
+  USER_SESSIONS: "user_sessions",
+  OTP_CODES: "otp_codes",
+  PASSWORD_RESETS: "password_resets",
+  PERMISSIONS: "permissions",
+  ROLES: "roles",
+  ROLE_PERMISSIONS: "role_permissions",
+  USER_ROLES: "user_roles",
+  USER_ROLE_SITES: "user_role_sites",
+  RATE_LIMITS: "rate_limits",
+  PLANS: "plans",
+  SUBSCRIPTIONS: "subscriptions",
+  DEVICES: "devices",
+  SITE_HOLIDAYS: "site_holidays",
+  VEHICLES: "vehicles",
+  VEHICLE_DEVICES: "vehicle_devices",
+  STAFF_PROFILES: "staff_profiles",
+  VEHICLE_STAFF: "vehicle_staff",
+  STOPS: "stops",
+  ROUTES: "routes",
+  ROUTE_STOPS: "route_stops",
+  TRIPS: "trips",
+  TRIP_STOP_EVENTS: "trip_stop_events",
+  PASSENGERS: "passengers",
+  PASSENGER_GUARDIANS: "passenger_guardians",
+  PASSENGER_TRANSPORT: "passenger_transport",
+  IMPORT_JOBS: "import_jobs",
+  TRIP_ATTENDANCE: "trip_attendance",
+  DEVICE_STATUS: "device_status",
+  POSITIONS: "positions",
+  VEHICLE_LIVE_STATUS: "vehicle_live_status",
+  VEHICLE_DAILY_DISTANCE: "vehicle_daily_distance",
+  DEVICE_ALARMS: "device_alarms",
+  ALERT_RULES: "alert_rules",
+  ALERTS: "alerts",
+  VEHICLE_ALERT_STATE: "vehicle_alert_state",
+  NOTIFICATIONS: "notifications",
+  NOTIFICATION_TEMPLATES: "notification_templates",
+  NOTIFICATION_DELIVERIES: "notification_deliveries",
+  USER_PUSH_TOKENS: "user_push_tokens",
+  NOTIFICATION_PREFERENCES: "notification_preferences",
+  AUDIT_LOGS: "audit_logs",
+  FILES: "files",
+  REPORT_EXPORT_JOBS: "report_export_jobs",
+  INVOICES: "invoices",
+} as const;
+
+export type TableName = (typeof Tables)[keyof typeof Tables];
