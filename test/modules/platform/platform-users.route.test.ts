@@ -79,6 +79,14 @@ describe("platform users", () => {
       .send({ token, password: PASSWORD });
     expect(accepted.status).toBe(200);
     expect(accepted.body.data.audience).toBe("platform");
+    const signIn = await db("audit_logs")
+      .where({ action: "AUTH_LOGIN", actor_type: "PLATFORM_USER" })
+      .whereRaw("data->>'method' = 'invite'")
+      .first();
+    expect(signIn).toMatchObject({
+      organization_id: null,
+      data: { method: "invite", audience: "platform" },
+    });
     const me = await request(app())
       .get("/api/auth/me")
       .set(bearer(accepted.body.data.accessToken));

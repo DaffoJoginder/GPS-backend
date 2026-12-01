@@ -187,7 +187,9 @@ export class AlertService {
   }
 
   private async view(orgId: string, id: string): Promise<AlertView> {
-    return toAlertView((await this.repos.alerts.view(orgId, id))!);
+    const row = await this.repos.alerts.view(orgId, id);
+    if (!row) throw new HttpError(404, MessageKey.ALERT_NOT_FOUND);
+    return toAlertView(row);
   }
 
   private async load(

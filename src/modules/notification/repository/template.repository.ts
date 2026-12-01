@@ -52,7 +52,7 @@ export class TemplatesRepository {
     value: { subject: string | null; body: string; userId: string },
   ): Promise<TemplateRow> {
     const result = (await this.db.raw(
-      `INSERT INTO notification_templates (organization_id, event_code, channel, language, subject, body, updated_by)
+      `INSERT INTO ${Tables.NOTIFICATION_TEMPLATES} (organization_id, event_code, channel, language, subject, body, updated_by)
        VALUES (:orgId, :eventCode, :channel, :language, :subject, :body, :userId)
        ON CONFLICT (organization_id, event_code, channel, language) WHERE organization_id IS NOT NULL
        DO UPDATE SET subject = EXCLUDED.subject, body = EXCLUDED.body,

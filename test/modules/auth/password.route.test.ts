@@ -244,6 +244,26 @@ describe("POST /api/auth/invite/accept", () => {
     await login(app(), "alpha", "new@alpha.test", "Welc0mePass");
   });
 
+  it("records the acceptance as the invitee's first sign-in (AUTH_LOGIN)", async () => {
+    const { token, userId } = await invited();
+
+    expect((await accept(token)).status).toBe(200);
+    // A second, refused use records nothing more.
+    expect((await accept(token)).status).toBe(400);
+
+    const entries = await db("audit_logs").where({
+      action: "AUTH_LOGIN",
+      entity_id: userId,
+    });
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      actor_type: "USER",
+      actor_id: userId,
+      entity_type: "user",
+      data: { method: "invite" },
+    });
+  });
+
   it("accepts an invite once and refuses expired ones", async () => {
     const { token } = await invited();
     expect((await accept(token)).status).toBe(200);

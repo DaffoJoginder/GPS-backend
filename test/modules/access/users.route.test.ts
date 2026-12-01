@@ -13,6 +13,7 @@ import {
 import { createApp } from "../../../src/app.js";
 import { LogMailProvider } from "../../../src/core/mail/index.js";
 import { UserRolesRepository } from "../../../src/modules/access/index.js";
+import { UsersRepository } from "../../../src/modules/auth/index.js";
 import { cleanDb, closeTestDb, openTestDb } from "../../helpers/db.js";
 import {
   bearer,
@@ -539,6 +540,114 @@ describe("resend invite", () => {
       .set(bearer(admin));
     expect(res.status).toBe(409);
     expect(res.body.error.messageKey).toBe("access.userNotInvited");
+  });
+});
+
+describe("audit entries for edits and invite resends", () => {
+  const auditFor = (action: string, entityId: string) =>
+    db("audit_logs").where({ action, entity_id: entityId });
+
+  it("records USER_UPDATED with the changed field names only", async () => {
+    const id = await siteUser(siteA, "a-driver@alpha.test");
+
+    const res = await request(app())
+      .patch(`/api/users/${id}`)
+      .set(bearer(admin))
+      .send({ name: "Renamed", email: "a-driver@alpha.test" });
+
+    expect(res.status).toBe(200);
+    const entries = await auditFor("USER_UPDATED", id);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      organization_id: orgId,
+      actor_type: "USER",
+      actor_id: orgAdminId,
+      entity_type: "user",
+      data: { fields: ["name"] },
+    });
+  });
+
+  it("records USER_INVITE_RESENT, and nothing for a refused resend", async () => {
+    const created = await invite(admin, {
+      name: "Inv",
+      phone: "+919800000009",
+      roleAssignments: [{ roleId: await roleId(db, "driver"), scope: "ORG" }],
+    });
+    const id = created.body.data.id;
+    const active = await siteUser(siteA, "a@alpha.test");
+
+    await request(app())
+      .post(`/api/users/${id}/resend-invite`)
+      .set(bearer(admin))
+      .expect(204);
+    await request(app())
+      .post(`/api/users/${active}/resend-invite`)
+      .set(bearer(admin))
+      .expect(409);
+
+    expect(await auditFor("USER_INVITE_RESENT", id)).toHaveLength(1);
+    expect(await auditFor("USER_INVITE_RESENT", active)).toHaveLength(0);
+  });
+});
+
+describe("a user that vanishes mid-request", () => {
+  /** The row is gone by the time the UPDATE runs (deleted concurrently). */
+  function vanishOnUpdate() {
+    vi.spyOn(UsersRepository.prototype, "update").mockResolvedValue(undefined);
+  }
+
+  it("answers 404 (not 500) to an edit and records nothing", async () => {
+    const id = await siteUser(siteA, "a-driver@alpha.test");
+    vanishOnUpdate();
+
+    const res = await request(app())
+      .patch(`/api/users/${id}`)
+      .set(bearer(admin))
+      .send({ name: "Renamed" });
+
+    expect(res.status).toBe(404);
+    expect(res.body.error.messageKey).toBe("access.userNotFound");
+    expect(
+      await db("audit_logs").where({ action: "USER_UPDATED", entity_id: id }),
+    ).toHaveLength(0);
+  });
+
+  it("answers 404 to an invite resend", async () => {
+    const created = await invite(admin, {
+      name: "Inv",
+      phone: "+919800000009",
+      roleAssignments: [{ roleId: await roleId(db, "driver"), scope: "ORG" }],
+    });
+    vanishOnUpdate();
+
+    const res = await request(app())
+      .post(`/api/users/${created.body.data.id}/resend-invite`)
+      .set(bearer(admin));
+
+    expect(res.status).toBe(404);
+    expect(res.body.error.messageKey).toBe("access.userNotFound");
+  });
+
+  it("answers 404 when the re-read after a status change finds nothing", async () => {
+    const id = await siteUser(siteA, "a-driver@alpha.test");
+    const original = UsersRepository.prototype.findById;
+    let reads = 0;
+    vi.spyOn(UsersRepository.prototype, "findById").mockImplementation(
+      async function (this: UsersRepository, org, userId) {
+        if (userId !== id) return original.call(this, org, userId);
+        // loadReachable sees the user; the re-read after the change doesn't.
+        reads += 1;
+        return reads > 1 ? undefined : original.call(this, org, userId);
+      },
+    );
+
+    const res = await request(app())
+      .post(`/api/users/${id}/status`)
+      .set(bearer(admin))
+      .send({ action: "DEACTIVATE" });
+
+    expect(res.status).toBe(404);
+    expect(res.body.error.messageKey).toBe("access.userNotFound");
   });
 });
 

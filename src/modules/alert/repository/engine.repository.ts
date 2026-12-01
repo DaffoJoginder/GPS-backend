@@ -2,6 +2,7 @@ import type { Knex } from "knex";
 import type { DeviceAlarm } from "../../tracking/index.js";
 import type { AlertRow, AlertRuleRow } from "../alert.model.js";
 import type { OverspeedState } from "../engine.js";
+import { Tables } from "../../../core/db/index.js";
 
 export interface VehicleContext {
   vehicle_id: string;
@@ -36,7 +37,7 @@ export interface OfflineCandidate {
 }
 
 const RULES_FOR = (type: string, vehicle: string) =>
-  `COALESCE((SELECT json_agg(ar) FROM alert_rules ar
+  `COALESCE((SELECT json_agg(ar) FROM ${Tables.ALERT_RULES} ar
      WHERE ar.organization_id = ${vehicle}.organization_id AND ar.type = '${type}'
        AND (ar.site_id IS NULL OR ar.site_id = ${vehicle}.site_id)), '[]'::json)`;
 
@@ -57,13 +58,13 @@ export class EngineRepository {
     const result = (await this.db.raw(
       `SELECT v.id AS vehicle_id, v.site_id, v.registration_number, s.name AS site_name,
               t.id AS trip_id, t.route_id, r.code AS route_code, l.lat, l.lng
-         FROM vehicles v
-         LEFT JOIN sites s ON s.id = v.site_id
-         LEFT JOIN LATERAL (SELECT id, route_id FROM trips
+         FROM ${Tables.VEHICLES} v
+         LEFT JOIN ${Tables.SITES} s ON s.id = v.site_id
+         LEFT JOIN LATERAL (SELECT id, route_id FROM ${Tables.TRIPS}
                              WHERE organization_id = v.organization_id AND vehicle_id = v.id AND status = 'IN_PROGRESS'
                              ORDER BY started_at DESC NULLS LAST LIMIT 1) t ON true
-         LEFT JOIN routes r ON r.id = t.route_id
-         LEFT JOIN vehicle_live_status l ON l.vehicle_id = v.id
+         LEFT JOIN ${Tables.ROUTES} r ON r.id = t.route_id
+         LEFT JOIN ${Tables.VEHICLE_LIVE_STATUS} l ON l.vehicle_id = v.id
         WHERE v.organization_id = :orgId AND v.id = :vehicleId AND v.deleted_at IS NULL`,
       { orgId, vehicleId },
     )) as { rows: VehicleContext[] };
@@ -83,10 +84,10 @@ export class EngineRepository {
                 'peakKmph', st.overspeed_peak_kmph, 'alerted', st.overspeed_alerted) END AS state,
               ${RULES_FOR("OVERSPEED", "v")} AS rules,
               o.default_settings AS org_settings, s.settings AS site_settings
-         FROM vehicles v
-         JOIN organizations o ON o.id = v.organization_id
-         LEFT JOIN sites s ON s.id = v.site_id
-         LEFT JOIN vehicle_alert_state st ON st.vehicle_id = v.id
+         FROM ${Tables.VEHICLES} v
+         JOIN ${Tables.ORGANIZATIONS} o ON o.id = v.organization_id
+         LEFT JOIN ${Tables.SITES} s ON s.id = v.site_id
+         LEFT JOIN ${Tables.VEHICLE_ALERT_STATE} st ON st.vehicle_id = v.id
         WHERE v.organization_id = ? AND v.id = ANY(?::uuid[])`,
       [orgId, vehicleIds],
     )) as {
@@ -122,7 +123,7 @@ export class EngineRepository {
     next: OverspeedState,
   ): Promise<boolean> {
     const result = (await this.db.raw(
-      `INSERT INTO vehicle_alert_state AS st (vehicle_id, organization_id, last_fix_at, overspeed_since, overspeed_peak_kmph, overspeed_alerted)
+      `INSERT INTO ${Tables.VEHICLE_ALERT_STATE} AS st (vehicle_id, organization_id, last_fix_at, overspeed_since, overspeed_peak_kmph, overspeed_alerted)
        VALUES (:vehicleId, :orgId, :lastFixAt, :since, :peak, :alerted)
        ON CONFLICT (vehicle_id) DO UPDATE SET
          last_fix_at = EXCLUDED.last_fix_at, overspeed_since = EXCLUDED.overspeed_since,
@@ -151,7 +152,7 @@ export class EngineRepository {
   ): Promise<{ site_id: string | null; rules: AlertRuleRow[] } | undefined> {
     const result = (await this.db.raw(
       `SELECT v.site_id, ${RULES_FOR(type, "v")} AS rules
-         FROM vehicles v WHERE v.organization_id = ? AND v.id = ?`,
+         FROM ${Tables.VEHICLES} v WHERE v.organization_id = ? AND v.id = ?`,
       [orgId, vehicleId],
     )) as { rows: { site_id: string | null; rules: AlertRuleRow[] }[] };
     return result.rows[0];
@@ -172,17 +173,17 @@ export class EngineRepository {
     const result = (await this.db.raw(
       `SELECT v.organization_id, v.id AS vehicle_id, v.site_id, ds.last_seen_at, l.lat, l.lng,
               t.id AS trip_id, t.route_id
-         FROM device_status ds
-         JOIN vehicle_devices vd ON vd.device_id = ds.device_id AND vd.removed_at IS NULL
-         JOIN vehicles v ON v.id = vd.vehicle_id AND v.organization_id = vd.organization_id
+         FROM ${Tables.DEVICE_STATUS} ds
+         JOIN ${Tables.VEHICLE_DEVICES} vd ON vd.device_id = ds.device_id AND vd.removed_at IS NULL
+         JOIN ${Tables.VEHICLES} v ON v.id = vd.vehicle_id AND v.organization_id = vd.organization_id
               AND v.deleted_at IS NULL AND v.status = 'ACTIVE'
          LEFT JOIN LATERAL (
-           SELECT ar.enabled, ar.duration_seconds FROM alert_rules ar
+           SELECT ar.enabled, ar.duration_seconds FROM ${Tables.ALERT_RULES} ar
             WHERE ar.organization_id = v.organization_id AND ar.type = 'DEVICE_OFFLINE'
               AND (ar.site_id IS NULL OR ar.site_id = v.site_id)
             ORDER BY ar.site_id IS NULL LIMIT 1) rule ON true
-         LEFT JOIN vehicle_live_status l ON l.vehicle_id = v.id
-         LEFT JOIN LATERAL (SELECT id, route_id FROM trips
+         LEFT JOIN ${Tables.VEHICLE_LIVE_STATUS} l ON l.vehicle_id = v.id
+         LEFT JOIN LATERAL (SELECT id, route_id FROM ${Tables.TRIPS}
                              WHERE organization_id = v.organization_id AND vehicle_id = v.id AND status = 'IN_PROGRESS'
                              LIMIT 1) t ON true
         WHERE ds.last_seen_at < now() - make_interval(secs => :minSeconds)
@@ -190,7 +191,7 @@ export class EngineRepository {
           AND ds.last_seen_at < now() - make_interval(secs => COALESCE(rule.duration_seconds, :defaultSeconds))
           AND COALESCE(rule.enabled, true)
           AND NOT EXISTS (
-            SELECT 1 FROM alerts a
+            SELECT 1 FROM ${Tables.ALERTS} a
              WHERE a.vehicle_id = v.id AND a.type = 'DEVICE_OFFLINE'
                AND (a.status <> 'RESOLVED'
                     OR a.dedupe_key = 'offline:' || v.id || ':' || (extract(epoch FROM ds.last_seen_at) * 1000)::bigint))
@@ -204,10 +205,10 @@ export class EngineRepository {
   /** Resolves offline alerts whose tracker was heard from after the silence began. */
   async resolveOfflineRecovered(): Promise<AlertRow[]> {
     const result = (await this.db.raw(
-      `UPDATE alerts a SET status = 'RESOLVED', resolved_at = now(), auto_resolved = true
+      `UPDATE ${Tables.ALERTS} a SET status = 'RESOLVED', resolved_at = now(), auto_resolved = true
         WHERE a.type = 'DEVICE_OFFLINE' AND a.status <> 'RESOLVED'
           AND EXISTS (
-            SELECT 1 FROM vehicle_devices vd JOIN device_status ds ON ds.device_id = vd.device_id
+            SELECT 1 FROM ${Tables.VEHICLE_DEVICES} vd JOIN ${Tables.DEVICE_STATUS} ds ON ds.device_id = vd.device_id
              WHERE vd.vehicle_id = a.vehicle_id AND vd.removed_at IS NULL
                AND ds.last_seen_at > CAST(a.data->>'lastSeenAt' AS timestamptz))
         RETURNING a.*`,
@@ -221,7 +222,7 @@ export class EngineRepository {
     limit: number,
   ): Promise<DeviceAlarm[]> {
     const result = (await this.db.raw(
-      `SELECT * FROM device_alarms
+      `SELECT * FROM ${Tables.DEVICE_ALARMS}
         WHERE processed_at IS NULL AND received_at < now() - make_interval(secs => ?)
         ORDER BY received_at LIMIT ?`,
       [olderThanSeconds, limit],
@@ -231,7 +232,7 @@ export class EngineRepository {
 
   async markAlarmProcessed(orgId: string, alarmId: string): Promise<void> {
     await this.db.raw(
-      "UPDATE device_alarms SET processed_at = now() WHERE organization_id = ? AND id = ? AND processed_at IS NULL",
+      `UPDATE ${Tables.DEVICE_ALARMS} SET processed_at = now() WHERE organization_id = ? AND id = ? AND processed_at IS NULL`,
       [orgId, alarmId],
     );
   }
@@ -259,7 +260,7 @@ export class EngineRepository {
     vehicleId: string,
   ): Promise<{ id: string; site_id: string | null } | undefined> {
     const result = (await this.db.raw(
-      "SELECT id, site_id FROM vehicles WHERE organization_id = ? AND id = ? AND deleted_at IS NULL",
+      `SELECT id, site_id FROM ${Tables.VEHICLES} WHERE organization_id = ? AND id = ? AND deleted_at IS NULL`,
       [orgId, vehicleId],
     )) as { rows: { id: string; site_id: string | null }[] };
     return result.rows[0];
@@ -281,9 +282,9 @@ export class EngineRepository {
   > {
     const result = (await this.db.raw(
       `SELECT t.id, t.site_id, t.vehicle_id, t.status,
-              EXISTS (SELECT 1 FROM staff_profiles sp WHERE sp.organization_id = t.organization_id
+              EXISTS (SELECT 1 FROM ${Tables.STAFF_PROFILES} sp WHERE sp.organization_id = t.organization_id
                         AND sp.id IN (t.driver_staff_id, t.attendant_staff_id) AND sp.user_id = :userId) AS crew
-         FROM trips t WHERE t.organization_id = :orgId AND t.id = :tripId`,
+         FROM ${Tables.TRIPS} t WHERE t.organization_id = :orgId AND t.id = :tripId`,
       { orgId, tripId, userId },
     )) as {
       rows: {
@@ -307,13 +308,13 @@ export class EngineRepository {
     today: string,
   ): Promise<string[]> {
     const result = (await this.db.raw(
-      `SELECT vehicle_id AS id, 0 AS rank FROM trips t
-         JOIN staff_profiles sp ON sp.organization_id = t.organization_id
+      `SELECT vehicle_id AS id, 0 AS rank FROM ${Tables.TRIPS} t
+         JOIN ${Tables.STAFF_PROFILES} sp ON sp.organization_id = t.organization_id
               AND sp.id IN (t.driver_staff_id, t.attendant_staff_id)
         WHERE t.organization_id = :orgId AND t.status = 'IN_PROGRESS' AND t.vehicle_id IS NOT NULL AND sp.user_id = :userId
        UNION ALL
-       SELECT vs.vehicle_id, 1 FROM vehicle_staff vs
-         JOIN staff_profiles sp ON sp.id = vs.staff_id AND sp.organization_id = vs.organization_id
+       SELECT vs.vehicle_id, 1 FROM ${Tables.VEHICLE_STAFF} vs
+         JOIN ${Tables.STAFF_PROFILES} sp ON sp.id = vs.staff_id AND sp.organization_id = vs.organization_id
         WHERE vs.organization_id = :orgId AND sp.user_id = :userId AND sp.status = 'ACTIVE'
           AND vs.valid_from <= CAST(:today AS date) AND (vs.valid_to IS NULL OR vs.valid_to >= CAST(:today AS date))
        ORDER BY rank`,
@@ -324,7 +325,7 @@ export class EngineRepository {
 
   async orgTimezone(orgId: string): Promise<string> {
     const result = (await this.db.raw(
-      "SELECT timezone FROM organizations WHERE id = ?",
+      `SELECT timezone FROM ${Tables.ORGANIZATIONS} WHERE id = ?`,
       [orgId],
     )) as { rows: { timezone: string | null }[] };
     return result.rows[0]?.timezone ?? "UTC";
@@ -332,7 +333,7 @@ export class EngineRepository {
 
   async siteExists(orgId: string, siteId: string): Promise<boolean> {
     const result = (await this.db.raw(
-      "SELECT 1 FROM sites WHERE organization_id = ? AND id = ? AND deleted_at IS NULL",
+      `SELECT 1 FROM ${Tables.SITES} WHERE organization_id = ? AND id = ? AND deleted_at IS NULL`,
       [orgId, siteId],
     )) as { rows: unknown[] };
     return result.rows.length > 0;

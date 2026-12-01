@@ -14,6 +14,20 @@ import type {
 const POSITION_CHUNK = 500;
 
 /**
+ * device_status rows for a touchSeen batch, sorted by device id (the upsert's
+ * conflict key). Postgres locks the conflicting rows in insert order, so a
+ * fixed order means two worker replicas touching overlapping devices take
+ * their row locks in the same order and can't deadlock.
+ */
+export function touchSeenRows(
+  seen: Map<string, Date>,
+): { device_id: string; last_seen_at: Date; online: true }[] {
+  return [...seen]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([device_id, at]) => ({ device_id, last_seen_at: at, online: true }));
+}
+
+/**
  * Everything the telemetry worker reads and writes. The worker isn't acting
  * for a user: it learns the organisation from the device (enrichment), and
  * every write below names that organisation or a row reached through it.
@@ -82,21 +96,18 @@ export class TelemetryRepository {
   /** Records that devices were heard from (server time), creating their status row. */
   async touchSeen(seen: Map<string, Date>): Promise<void> {
     if (seen.size === 0) return;
-    const rows = [...seen].map(([device_id, at]) => ({
-      device_id,
-      last_seen_at: at,
-      online: true,
-    }));
+    const rows = touchSeenRows(seen);
+    const ds = Tables.DEVICE_STATUS;
     // A message newer than the last status event means the device is back online.
-    await this.db(Tables.DEVICE_STATUS)
+    await this.db(ds)
       .insert(rows)
       .onConflict("device_id")
       .merge({
         last_seen_at: this.db.raw(
-          "GREATEST(device_status.last_seen_at, EXCLUDED.last_seen_at)",
+          `GREATEST(${ds}.last_seen_at, EXCLUDED.last_seen_at)`,
         ),
         online: this.db.raw(
-          "CASE WHEN device_status.status_at IS NULL OR EXCLUDED.last_seen_at > device_status.status_at THEN true ELSE device_status.online END",
+          `CASE WHEN ${ds}.status_at IS NULL OR EXCLUDED.last_seen_at > ${ds}.status_at THEN true ELSE ${ds}.online END`,
         ),
         updated_at: this.db.fn.now(),
       });
@@ -111,8 +122,9 @@ export class TelemetryRepository {
     deviceId: string,
     patch: DeviceStatusPatch,
   ): Promise<DeviceStatusRow | undefined> {
+    const ds = Tables.DEVICE_STATUS;
     const set = (column: string, value: unknown) =>
-      value === undefined ? `device_status.${column}` : `EXCLUDED.${column}`;
+      value === undefined ? `${ds}.${column}` : `EXCLUDED.${column}`;
     const values = {
       device_id: deviceId,
       online: patch.online,
@@ -147,19 +159,19 @@ export class TelemetryRepository {
       ["imsi", patch.imsi],
     ];
     const result = (await this.db.raw(
-      `INSERT INTO device_status (${Object.keys(values).join(", ")})
+      `INSERT INTO ${ds} (${Object.keys(values).join(", ")})
        VALUES (${Object.keys(values)
          .map(() => "?")
          .join(", ")})
        ON CONFLICT (device_id) DO UPDATE SET
-         online = CASE WHEN NOT EXCLUDED.online AND device_status.last_seen_at > EXCLUDED.status_at
-                       THEN device_status.online ELSE EXCLUDED.online END,
-         last_seen_at = GREATEST(device_status.last_seen_at, EXCLUDED.last_seen_at),
+         online = CASE WHEN NOT EXCLUDED.online AND ${ds}.last_seen_at > EXCLUDED.status_at
+                       THEN ${ds}.online ELSE EXCLUDED.online END,
+         last_seen_at = GREATEST(${ds}.last_seen_at, EXCLUDED.last_seen_at),
          status_at = EXCLUDED.status_at,
          status_reason = EXCLUDED.status_reason,
          ${optional.map(([column, value]) => `${column} = ${set(column, value)}`).join(",\n         ")},
          updated_at = now()
-       WHERE device_status.status_at IS NULL OR device_status.status_at <= EXCLUDED.status_at
+       WHERE ${ds}.status_at IS NULL OR ${ds}.status_at <= EXCLUDED.status_at
        RETURNING *`,
       Object.values(values) as Knex.Value[],
     )) as { rows: DeviceStatusRow[] };
@@ -178,13 +190,13 @@ export class TelemetryRepository {
   > {
     const result = (await this.db.raw(
       `WITH swept AS (
-         UPDATE device_status SET online = false, status_reason = 'SILENT', status_at = now(), updated_at = now()
+         UPDATE ${Tables.DEVICE_STATUS} SET online = false, status_reason = 'SILENT', status_at = now(), updated_at = now()
          WHERE online AND last_seen_at < ?
          RETURNING device_id, last_seen_at)
        SELECT s.device_id, s.last_seen_at, v.id AS vehicle_id, v.organization_id, v.site_id
        FROM swept s
-       LEFT JOIN vehicle_devices vd ON vd.device_id = s.device_id AND vd.removed_at IS NULL
-       LEFT JOIN vehicles v ON v.id = vd.vehicle_id AND v.deleted_at IS NULL`,
+       LEFT JOIN ${Tables.VEHICLE_DEVICES} vd ON vd.device_id = s.device_id AND vd.removed_at IS NULL
+       LEFT JOIN ${Tables.VEHICLES} v ON v.id = vd.vehicle_id AND v.deleted_at IS NULL`,
       [cutoff],
     )) as {
       rows: {
@@ -212,7 +224,7 @@ export class TelemetryRepository {
     ]);
     const result = (await this.db.raw(
       `SELECT
-         (SELECT row_to_json(l) FROM vehicle_live_status l
+         (SELECT row_to_json(l) FROM ${Tables.VEHICLE_LIVE_STATUS} l
            WHERE l.vehicle_id = :vehicleId AND l.organization_id = :orgId) AS live,
          (SELECT json_build_object(
              'id', t.id, 'route_id', t.route_id, 'route_code', r.code, 'route_name', r.name,
@@ -224,9 +236,9 @@ export class TelemetryRepository {
                  'scheduled_at', e.scheduled_at, 'status', e.status,
                  'dwell_started_at', e.dwell_started_at, 'arrived_at', e.arrived_at,
                  'departed_at', e.departed_at, 'delay_seconds', e.delay_seconds) ORDER BY e.sequence)
-               FROM trip_stop_events e JOIN stops s ON s.id = e.stop_id
+               FROM ${Tables.TRIP_STOP_EVENTS} e JOIN ${Tables.STOPS} s ON s.id = e.stop_id
                WHERE e.trip_id = t.id), CAST('[]' AS json)))
-           FROM trips t JOIN routes r ON r.id = t.route_id
+           FROM ${Tables.TRIPS} t JOIN ${Tables.ROUTES} r ON r.id = t.route_id
            WHERE t.vehicle_id = :vehicleId AND t.organization_id = :orgId AND t.status = 'IN_PROGRESS'
            ORDER BY t.started_at DESC NULLS LAST LIMIT 1) AS trip`,
       { vehicleId, orgId },
@@ -255,32 +267,34 @@ export class TelemetryRepository {
     guard: { kind: "GPS" } | { kind: "LBS"; lbsFreshSeconds: number },
   ): Promise<boolean> {
     const columns = Object.keys(row);
+    const liveTable = Tables.VEHICLE_LIVE_STATUS;
+    const dailyTable = Tables.VEHICLE_DAILY_DISTANCE;
     const where =
       guard.kind === "GPS"
-        ? "vehicle_live_status.gps_recorded_at IS NULL OR vehicle_live_status.gps_recorded_at < EXCLUDED.gps_recorded_at"
-        : `vehicle_live_status.recorded_at < EXCLUDED.recorded_at AND (vehicle_live_status.gps_recorded_at IS NULL OR vehicle_live_status.gps_recorded_at < EXCLUDED.recorded_at - make_interval(secs => ${Number(guard.lbsFreshSeconds)}))`;
+        ? `${liveTable}.gps_recorded_at IS NULL OR ${liveTable}.gps_recorded_at < EXCLUDED.gps_recorded_at`
+        : `${liveTable}.recorded_at < EXCLUDED.recorded_at AND (${liveTable}.gps_recorded_at IS NULL OR ${liveTable}.gps_recorded_at < EXCLUDED.recorded_at - make_interval(secs => ${Number(guard.lbsFreshSeconds)}))`;
     const updates = columns
       .filter((c) => c !== "vehicle_id" && c !== "organization_id")
       .map((c) =>
         c === "gps_recorded_at"
-          ? "gps_recorded_at = COALESCE(EXCLUDED.gps_recorded_at, vehicle_live_status.gps_recorded_at)"
+          ? `gps_recorded_at = COALESCE(EXCLUDED.gps_recorded_at, ${liveTable}.gps_recorded_at)`
           : `${c} = EXCLUDED.${c}`,
       );
     const days = [...distance].filter(([, m]) => m > 0);
     const bindings: Knex.Value[] = Object.values(row) as Knex.Value[];
     let sql = `WITH live AS (
-        INSERT INTO vehicle_live_status (${columns.join(", ")}, updated_at)
+        INSERT INTO ${liveTable} (${columns.join(", ")}, updated_at)
         VALUES (${columns.map(() => "?").join(", ")}, now())
         ON CONFLICT (vehicle_id) DO UPDATE SET ${updates.join(", ")}, updated_at = now()
         WHERE ${where}
         RETURNING vehicle_id, organization_id)`;
     if (days.length > 0) {
       sql += `, distance AS (
-        INSERT INTO vehicle_daily_distance (vehicle_id, organization_id, day, distance_m)
+        INSERT INTO ${dailyTable} (vehicle_id, organization_id, day, distance_m)
         SELECT live.vehicle_id, live.organization_id, d.day, d.m
         FROM live CROSS JOIN (VALUES ${days.map(() => "(?::date, ?::double precision)").join(", ")}) AS d(day, m)
         ON CONFLICT (vehicle_id, day) DO UPDATE
-          SET distance_m = vehicle_daily_distance.distance_m + EXCLUDED.distance_m, updated_at = now())`;
+          SET distance_m = ${dailyTable}.distance_m + EXCLUDED.distance_m, updated_at = now())`;
       for (const [day, m] of days) bindings.push(day, m);
     }
     sql += " SELECT count(*)::int AS n FROM live";
@@ -315,12 +329,12 @@ export class TelemetryRepository {
     alarm: Omit<DeviceAlarm, "id" | "received_at" | "processed_at">,
   ): Promise<DeviceAlarm | undefined> {
     const result = (await this.db.raw(
-      `INSERT INTO device_alarms (organization_id, device_id, vehicle_id, protocol, alarm_code, alarm_name, device_time, server_time, lat, lng)
+      `INSERT INTO ${Tables.DEVICE_ALARMS} (organization_id, device_id, vehicle_id, protocol, alarm_code, alarm_name, device_time, server_time, lat, lng)
        SELECT CAST(:organization_id AS uuid), CAST(:device_id AS uuid), CAST(:vehicle_id AS uuid), :protocol, :alarm_code, :alarm_name, CAST(:device_time AS timestamptz), CAST(:server_time AS timestamptz),
               CASE WHEN CAST(:lat AS double precision) IS NULL THEN l.lat ELSE CAST(:lat AS double precision) END,
               CASE WHEN CAST(:lat AS double precision) IS NULL THEN l.lng ELSE CAST(:lng AS double precision) END
        FROM (SELECT 1) AS one
-       LEFT JOIN vehicle_live_status l ON l.vehicle_id = CAST(:vehicle_id AS uuid) AND l.organization_id = CAST(:organization_id AS uuid)
+       LEFT JOIN ${Tables.VEHICLE_LIVE_STATUS} l ON l.vehicle_id = CAST(:vehicle_id AS uuid) AND l.organization_id = CAST(:organization_id AS uuid)
        ON CONFLICT (device_id, device_time, alarm_code) DO NOTHING
        RETURNING *`,
       { ...alarm } as Record<string, Knex.Value>,
@@ -344,7 +358,7 @@ export class TelemetryRepository {
          BEGIN
            FOR i IN 0..${Math.max(0, Math.floor(monthsAhead))} LOOP
              EXECUTE format(
-               'CREATE TABLE IF NOT EXISTS %I PARTITION OF positions FOR VALUES FROM (%L) TO (%L)',
+               'CREATE TABLE IF NOT EXISTS %I PARTITION OF ${Tables.POSITIONS} FOR VALUES FROM (%L) TO (%L)',
                'positions_' || to_char(m + make_interval(months => i), 'YYYYMM'),
                (m + make_interval(months => i))::timestamp AT TIME ZONE 'UTC',
                (m + make_interval(months => i + 1))::timestamp AT TIME ZONE 'UTC');

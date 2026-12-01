@@ -257,10 +257,14 @@ export class UsersService {
     user: User,
     token: string,
   ): Promise<void> {
-    const org = await this.repos.auth.orgs.findById(orgId);
-    const to: Identifier = user.email
+    const to: Identifier | null = user.email
       ? { kind: "email", value: user.email }
-      : { kind: "phone", value: user.phone! };
+      : user.phone
+        ? { kind: "phone", value: user.phone }
+        : null;
+    // Invite and update both refuse a user with neither, so this is a broken invariant.
+    if (!to) throw new Error(`user ${user.id} has no email or phone`);
+    const org = await this.repos.auth.orgs.findById(orgId);
     await this.notifier.sendInvite(to, token, org?.name ?? "");
   }
 
@@ -368,16 +372,42 @@ export class UsersService {
       throw new HttpError(400, MessageKey.ACCESS_INVALID_REQUEST);
     }
     await this.assertIdentityFree(orgId, { email, phone }, user.id);
-    const updated = await this.repos.directory.update(orgId, user.id, {
+    const patch = {
       ...(body.name !== undefined ? { name: body.name } : {}),
       ...(body.preferredLanguage !== undefined
         ? { preferred_language: body.preferredLanguage }
         : {}),
       email,
       phone,
-      updated_at: new Date(),
+    };
+    // Field names only: the values are contact details (PII).
+    const changed = (Object.keys(patch) as (keyof typeof patch)[]).filter(
+      (field) => patch[field] !== user[field],
+    );
+    const updated = await this.transaction(async (repos) => {
+      const row = await repos.directory.update(orgId, user.id, {
+        ...patch,
+        updated_at: new Date(),
+      });
+      if (!row) throw new HttpError(404, MessageKey.ACCESS_USER_NOT_FOUND);
+      await repos.auth.audit.record({
+        orgId,
+        actor: auditActor(actor),
+        action: "USER_UPDATED",
+        entityType: "user",
+        entityId: user.id,
+        data: { fields: changed },
+      });
+      return row;
     });
-    return this.view(orgId, updated!);
+    return this.view(orgId, updated);
+  }
+
+  /** Reloads a user after a change; 404 if it was deleted concurrently. */
+  private async reload(orgId: string, id: string): Promise<UserView> {
+    const user = await this.repos.directory.findById(orgId, id);
+    if (!user) throw new HttpError(404, MessageKey.ACCESS_USER_NOT_FOUND);
+    return this.view(orgId, user);
   }
 
   /** Deactivation also bumps token_version and ends every session, so it bites at once. */
@@ -444,10 +474,7 @@ export class UsersService {
         });
       });
     }
-    return this.view(
-      orgId,
-      (await this.repos.directory.findById(orgId, user.id))!,
-    );
+    return this.reload(orgId, user.id);
   }
 
   async resendInvite(actor: Actor, id: string): Promise<void> {
@@ -456,10 +483,20 @@ export class UsersService {
       throw new HttpError(409, MessageKey.ACCESS_USER_NOT_INVITED);
     }
     const invite = this.newInvite();
-    await this.repos.directory.update(orgId, user.id, {
-      invite_token_hash: invite.hash,
-      invite_expires_at: invite.expiresAt,
-      updated_at: new Date(),
+    await this.transaction(async (repos) => {
+      const row = await repos.directory.update(orgId, user.id, {
+        invite_token_hash: invite.hash,
+        invite_expires_at: invite.expiresAt,
+        updated_at: new Date(),
+      });
+      if (!row) throw new HttpError(404, MessageKey.ACCESS_USER_NOT_FOUND);
+      await repos.auth.audit.record({
+        orgId,
+        actor: auditActor(actor),
+        action: "USER_INVITE_RESENT",
+        entityType: "user",
+        entityId: user.id,
+      });
     });
     await this.sendInvite(orgId, user, invite.token);
   }
@@ -506,10 +543,7 @@ export class UsersService {
         data: { assignments: assignmentData(assignments), persona },
       });
     });
-    return this.view(
-      orgId,
-      (await this.repos.directory.findById(orgId, user.id))!,
-    );
+    return this.reload(orgId, user.id);
   }
 }
 

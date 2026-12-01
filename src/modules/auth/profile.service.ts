@@ -55,8 +55,10 @@ export class ProfileService {
         ...access,
       };
     }
-    const user = await this.repos.users.findById(actor.orgId!, actor.userId);
-    const org = await this.repos.orgs.findById(actor.orgId!);
+    const orgId = actor.orgId;
+    if (!orgId) throw new HttpError(401, MessageKey.AUTH_UNAUTHORIZED);
+    const user = await this.repos.users.findById(orgId, actor.userId);
+    const org = await this.repos.orgs.findById(orgId);
     if (!user || !org) throw new HttpError(401, MessageKey.AUTH_UNAUTHORIZED);
     return {
       id: user.id,
