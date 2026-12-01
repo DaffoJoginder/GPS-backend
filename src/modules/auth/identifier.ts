@@ -6,9 +6,29 @@ export function normalizeEmail(value: string): string {
   return value.trim().toLowerCase();
 }
 
-/** Drops spaces, dashes and brackets ("+91 98123-45678" → "+919812345678"); doesn't guess a country code. */
+/** Country code added to an Indian mobile number typed without one. */
+export const DEFAULT_COUNTRY_CODE = "91";
+/** An Indian mobile number: 10 digits starting 6–9. */
+const INDIAN_MOBILE = /^[6-9]\d{9}$/;
+
+/**
+ * Drops spaces, dots, dashes and brackets, then completes Indian mobile
+ * numbers typed without "+": "98123 45678", "098123-45678" and
+ * "919812345678" all become "+919812345678", and "00" becomes "+".
+ * Anything else is returned as typed, so the E.164 check rejects it.
+ */
 export function normalizePhone(value: string): string {
-  return value.trim().replace(/[\s()-]/g, "");
+  const compact = value.trim().replace(/[\s().-]/g, "");
+  if (compact.startsWith("+")) return compact;
+  if (compact.startsWith("00")) return `+${compact.slice(2)}`;
+  const local = compact.startsWith("0")
+    ? compact.slice(1)
+    : compact.length === 12 && compact.startsWith(DEFAULT_COUNTRY_CODE)
+      ? compact.slice(DEFAULT_COUNTRY_CODE.length)
+      : compact;
+  return INDIAN_MOBILE.test(local)
+    ? `+${DEFAULT_COUNTRY_CODE}${local}`
+    : compact;
 }
 
 export type Identifier =
