@@ -1,0 +1,125 @@
+# Full BusTrack stack for local integration and the test environment.
+#
+# Expects the three repos side by side:
+#   GPS/GPS-backend (this file: deploy/docker-compose.yml)
+#   GPS/GPS-Frontend
+#   GPS/GPS-ProtocolServer
+#
+#   cp deploy/.env.example deploy/.env    # then set the secrets
+#   docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
+#
+# Ports published on the host: web 3000, API 4000 (REST + /ws), tracker TCP
+# 5023/5024/5026. Postgres, Valkey, the gateway admin port and the worker
+# metrics port stay on the internal network.
+name: bustrack
+
+x-backend-env: &backend-env
+  NODE_ENV: production
+  DATABASE_URL: postgres://${POSTGRES_USER:-gps}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-gps}
+  REDIS_URL: redis://valkey:6379/0
+  JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?set JWT_ACCESS_SECRET (32+ chars)}
+  APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
+  CORS_ORIGINS: ${CORS_ORIGINS:-}
+  COOKIE_SECURE: ${COOKIE_SECURE:-true}
+  TRUST_PROXY: ${TRUST_PROXY:-0}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  SMS_PROVIDER: ${SMS_PROVIDER:-log}
+  MAIL_PROVIDER: ${MAIL_PROVIDER:-log}
+  GATEWAY_ADMIN_URL: http://gateway:5025
+  GATEWAY_ADMIN_TOKEN: ${GATEWAY_ADMIN_TOKEN:?set GATEWAY_ADMIN_TOKEN}
+  # The API publishes port 4000, so /metrics needs a token there.
+  METRICS_TOKEN: ${METRICS_TOKEN:?set METRICS_TOKEN}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-gps}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-gps}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    command: ["valkey-server", "--appendonly", "yes"]
+    volumes:
+      - valkeydata:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  # Runs migrations on start (see the Dockerfile CMD), then serves REST + /ws.
+  api:
+    build: ..
+    environment:
+      <<: *backend-env
+      PORT: "4000"
+    ports: ["4000:4000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+    restart: unless-stopped
+
+  # Same image, worker entry point. Waits for the API so migrations have run.
+  worker:
+    build: ..
+    command: ["node", "dist/worker.js"]
+    environment:
+      <<: *backend-env
+      WORKER_METRICS_PORT: "9464"
+    # The image's healthcheck probes the API port; the worker serves only
+    # its metrics endpoint (internal network, not published).
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          'wget -qO- --header "Authorization: Bearer $${METRICS_TOKEN}" http://127.0.0.1:9464/metrics >/dev/null || exit 1',
+        ]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+
+  gateway:
+    build: ../../GPS-ProtocolServer
+    environment:
+      NODE_ENV: production
+      REDIS_HOST: valkey
+      REDIS_PORT: "6379"
+      ALLOW_UNKNOWN_IMEI: "false"
+      ADMIN_HOST: 0.0.0.0 # reachable from the api container only (not published)
+      ADMIN_TOKEN: ${GATEWAY_ADMIN_TOKEN:?set GATEWAY_ADMIN_TOKEN}
+    ports:
+      - "5023:5023" # GT06N
+      - "5024:5024" # Zhongxun A50
+      - "5026:5026" # G17
+    depends_on:
+      valkey: { condition: service_healthy }
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ../../GPS-Frontend
+      args:
+        API_UPSTREAM: http://api:4000
+    ports: ["3000:3000"]
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  valkeydata:

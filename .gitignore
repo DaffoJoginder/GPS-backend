@@ -1,10 +1,26 @@
-node_modules
-dist
-coverage
+# Dependencies and build output
+node_modules/
+dist/
 *.tsbuildinfo
+
+# Logs and test coverage
+*.log
+coverage/
+
+# Local file storage (core/storage local provider). Anchored to the repo
+# root so it can never hide a source folder such as src/**/storage.
+/storage/
+
+# Local env (commit .env.example only)
 .env
 .env.*
 !.env.example
-storage
-logs
+
+# OS / editor
 .DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Database backups (scripts/db-backup.sh default output)
+/backups/
