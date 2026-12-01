@@ -17,7 +17,10 @@ import {
   type TransactionRunner,
 } from "../../core/repository/index.js";
 import { MessageKey } from "../../i18n/message-keys.js";
-import type { DeviceDirectory } from "../platform/index.js";
+import {
+  withDirectoryChanges,
+  type DeviceDirectory,
+} from "../platform/index.js";
 import { assertReach, assertTargetSite } from "./fleet-scope.js";
 import {
   toInstallView,
@@ -257,8 +260,9 @@ export class VehiclesService {
    * vehicle row is locked for the transaction and the device flips with a
    * conditional UPDATE, so concurrent installs can't put two devices on one
    * vehicle or one device on two vehicles; the partial unique indexes on
-   * vehicle_devices back that up. The gateway mapping is written in the same
-   * transaction.
+   * vehicle_devices back that up. The gateway mapping is written as the
+   * transaction's last step and workers hear about it after commit
+   * (withDirectoryChanges).
    */
   async installDevice(
     actor: Actor,
@@ -266,56 +270,64 @@ export class VehiclesService {
     deviceId: string,
   ): Promise<VehicleDetail> {
     const { orgId } = await this.load(actor, vehicleId, "device.assign");
-    const vehicle = await this.transaction(async (repos) => {
-      const locked = await repos.vehicles.lockById(orgId, vehicleId);
-      if (!locked) throw new HttpError(404, MessageKey.FLEET_VEHICLE_NOT_FOUND);
-      const [active] = await repos.installs.activeForVehicles(orgId, [
-        locked.id,
-      ]);
-      if (active) throw new HttpError(409, MessageKey.FLEET_VEHICLE_HAS_DEVICE);
-
-      const device = await repos.devices.markInstalled(orgId, deviceId);
-      if (!device) {
-        const current = await repos.devices.findById(orgId, deviceId);
-        if (!current) {
-          throw new HttpError(404, MessageKey.FLEET_DEVICE_NOT_FOUND);
-        }
-        throw new HttpError(
-          409,
-          current.status === "INSTALLED"
-            ? MessageKey.FLEET_DEVICE_INSTALLED
-            : MessageKey.FLEET_DEVICE_NOT_AVAILABLE,
-        );
-      }
-      try {
-        await repos.installs.insert(orgId, {
-          vehicle_id: locked.id,
-          device_id: device.id,
-          installed_at: new Date(),
-          removed_at: null,
-          installed_by: actor.userId,
-          removed_by: null,
-        });
-      } catch (error) {
-        if (isUniqueViolation(error, "vehicle_devices_active_device_uidx")) {
-          throw new HttpError(409, MessageKey.FLEET_DEVICE_INSTALLED);
-        }
-        if (isUniqueViolation(error, "vehicle_devices_active_vehicle_uidx")) {
+    const vehicle = await withDirectoryChanges(this.directory, (stage) =>
+      this.transaction(async (repos) => {
+        const locked = await repos.vehicles.lockById(orgId, vehicleId);
+        if (!locked)
+          throw new HttpError(404, MessageKey.FLEET_VEHICLE_NOT_FOUND);
+        const [active] = await repos.installs.activeForVehicles(orgId, [
+          locked.id,
+        ]);
+        if (active)
           throw new HttpError(409, MessageKey.FLEET_VEHICLE_HAS_DEVICE);
+
+        const device = await repos.devices.markInstalled(orgId, deviceId);
+        if (!device) {
+          const current = await repos.devices.findById(orgId, deviceId);
+          if (!current) {
+            throw new HttpError(404, MessageKey.FLEET_DEVICE_NOT_FOUND);
+          }
+          throw new HttpError(
+            409,
+            current.status === "INSTALLED"
+              ? MessageKey.FLEET_DEVICE_INSTALLED
+              : MessageKey.FLEET_DEVICE_NOT_AVAILABLE,
+          );
         }
-        throw error;
-      }
-      await this.directory.mapVehicle(device.imei, locked.id);
-      await repos.audit.record({
-        orgId,
-        actor: auditActor(actor),
-        action: "DEVICE_INSTALLED",
-        entityType: "vehicle",
-        entityId: locked.id,
-        data: { deviceId: device.id, imei: device.imei },
-      });
-      return locked;
-    });
+        try {
+          await repos.installs.insert(orgId, {
+            vehicle_id: locked.id,
+            device_id: device.id,
+            installed_at: new Date(),
+            removed_at: null,
+            installed_by: actor.userId,
+            removed_by: null,
+          });
+        } catch (error) {
+          if (isUniqueViolation(error, "vehicle_devices_active_device_uidx")) {
+            throw new HttpError(409, MessageKey.FLEET_DEVICE_INSTALLED);
+          }
+          if (isUniqueViolation(error, "vehicle_devices_active_vehicle_uidx")) {
+            throw new HttpError(409, MessageKey.FLEET_VEHICLE_HAS_DEVICE);
+          }
+          throw error;
+        }
+        await repos.audit.record({
+          orgId,
+          actor: auditActor(actor),
+          action: "DEVICE_INSTALLED",
+          entityType: "vehicle",
+          entityId: locked.id,
+          data: { deviceId: device.id, imei: device.imei },
+        });
+        await stage(
+          [device.imei],
+          () => this.directory.mapVehicle(device.imei, locked.id),
+          () => this.directory.unmapVehicle(device.imei),
+        );
+        return locked;
+      }),
+    );
     return this.toDetail(orgId, vehicle);
   }
 
@@ -325,28 +337,36 @@ export class VehiclesService {
     vehicleId: string,
   ): Promise<VehicleDetail> {
     const { orgId } = await this.load(actor, vehicleId, "device.assign");
-    const vehicle = await this.transaction(async (repos) => {
-      const locked = await repos.vehicles.lockById(orgId, vehicleId);
-      if (!locked) throw new HttpError(404, MessageKey.FLEET_VEHICLE_NOT_FOUND);
-      const [active] = await repos.installs.activeForVehicles(orgId, [
-        locked.id,
-      ]);
-      if (!active) throw new HttpError(409, MessageKey.FLEET_VEHICLE_NO_DEVICE);
-      if (!(await repos.installs.close(orgId, active.id, actor.userId))) {
-        throw new HttpError(409, MessageKey.FLEET_VEHICLE_NO_DEVICE);
-      }
-      await repos.devices.markUninstalled(orgId, active.device_id);
-      await this.directory.unmapVehicle(active.imei);
-      await repos.audit.record({
-        orgId,
-        actor: auditActor(actor),
-        action: "DEVICE_REMOVED",
-        entityType: "vehicle",
-        entityId: locked.id,
-        data: { deviceId: active.device_id, imei: active.imei },
-      });
-      return locked;
-    });
+    const vehicle = await withDirectoryChanges(this.directory, (stage) =>
+      this.transaction(async (repos) => {
+        const locked = await repos.vehicles.lockById(orgId, vehicleId);
+        if (!locked)
+          throw new HttpError(404, MessageKey.FLEET_VEHICLE_NOT_FOUND);
+        const [active] = await repos.installs.activeForVehicles(orgId, [
+          locked.id,
+        ]);
+        if (!active)
+          throw new HttpError(409, MessageKey.FLEET_VEHICLE_NO_DEVICE);
+        if (!(await repos.installs.close(orgId, active.id, actor.userId))) {
+          throw new HttpError(409, MessageKey.FLEET_VEHICLE_NO_DEVICE);
+        }
+        await repos.devices.markUninstalled(orgId, active.device_id);
+        await repos.audit.record({
+          orgId,
+          actor: auditActor(actor),
+          action: "DEVICE_REMOVED",
+          entityType: "vehicle",
+          entityId: locked.id,
+          data: { deviceId: active.device_id, imei: active.imei },
+        });
+        await stage(
+          [active.imei],
+          () => this.directory.unmapVehicle(active.imei),
+          () => this.directory.mapVehicle(active.imei, locked.id),
+        );
+        return locked;
+      }),
+    );
     return this.toDetail(orgId, vehicle);
   }
 

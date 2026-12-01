@@ -61,12 +61,12 @@ describe("ValkeyDeviceDirectory", () => {
     await directory.unmapVehicle("356938035643809");
     await directory.forget(["490154203237518"]);
     expect(await keys()).toEqual(["bustrack-test:known:imei:356938035643809"]);
+    // Writes are silent; workers hear only the explicit after-commit announce.
     await new Promise((r) => setTimeout(r, 50));
-    expect(heard).toEqual([
-      "356938035643809",
-      "356938035643809",
-      "490154203237518",
-    ]);
+    expect(heard).toEqual([]);
+    await directory.announce(["356938035643809", "490154203237518"]);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(heard).toEqual(["356938035643809", "490154203237518"]);
     sub.disconnect();
   });
 });

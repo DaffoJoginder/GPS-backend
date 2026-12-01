@@ -19,6 +19,7 @@ import { createApp } from "../../../src/app.js";
 import {
   attachRealtime,
   CLOSE_UNAUTHORIZED,
+  MAX_SOCKETS_PER_USER,
   MemoryRealtimeBus,
   type Realtime,
 } from "../../../src/core/realtime/index.js";
@@ -204,6 +205,66 @@ afterEach(async () => {
 afterAll(() => closeTestDb(db));
 
 describe("realtime gateway", () => {
+  it("forgets a socket that closes while it is signing in, so it never counts toward the cap", async () => {
+    const { verifier, resolver } = createAuthDeps(db);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let pending = 0;
+    const slowServer = createServer();
+    const slow = attachRealtime(slowServer, {
+      verifier,
+      resolver: {
+        resolve: async (claims) => {
+          pending += 1;
+          await gate;
+          return resolver.resolve(claims);
+        },
+      },
+      authorizer: createRealtimeAuthorizer(db),
+      subscriber: new MemoryRealtimeBus(),
+      authTimeoutMs: 5000,
+    });
+    await new Promise<void>((resolve) => slowServer.listen(0, resolve));
+    const slowUrl = `ws://127.0.0.1:${(slowServer.address() as AddressInfo).port}/ws`;
+    const waitFor = async (check: () => boolean) => {
+      for (let i = 0; i < 100 && !check(); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    };
+    try {
+      // Fill the per-user cap with sockets that drop mid-sign-in.
+      const dropped: WebSocket[] = [];
+      for (let i = 0; i < MAX_SOCKETS_PER_USER; i += 1) {
+        const ws = new WebSocket(slowUrl);
+        await new Promise((resolve) => ws.once("open", resolve));
+        ws.send(JSON.stringify({ type: "auth", token: tokens.admin }));
+        dropped.push(ws);
+      }
+      await waitFor(() => pending === MAX_SOCKETS_PER_USER);
+      const closes = dropped.map(
+        (ws) => new Promise((resolve) => ws.once("close", resolve)),
+      );
+      for (const ws of dropped) ws.terminate();
+      await Promise.all(closes);
+      await new Promise((resolve) => setTimeout(resolve, 50)); // server sees the closes
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 50)); // stale sign-ins finish
+
+      // A real socket for the same user still gets in.
+      const ws = new WebSocket(slowUrl);
+      sockets.push(ws);
+      const reply = new Promise<string>((resolve) => {
+        ws.once("message", (data) => resolve(data.toString()));
+        ws.once("close", (code) => resolve(`closed ${code}`));
+      });
+      await new Promise((resolve) => ws.once("open", resolve));
+      ws.send(JSON.stringify({ type: "auth", token: tokens.admin }));
+      expect(JSON.parse(await reply)).toEqual({ type: "ready" });
+    } finally {
+      await slow.close();
+      await new Promise((resolve) => slowServer.close(resolve));
+    }
+  });
   it("closes a socket that doesn't sign in, or signs in with a bad token", async () => {
     const silent = open();
     expect(await silent.closed).toBe(CLOSE_UNAUTHORIZED);

@@ -31,6 +31,7 @@ const directory = {
   forget: vi.fn<DeviceDirectory["forget"]>(),
   mapVehicle: vi.fn<DeviceDirectory["mapVehicle"]>(),
   unmapVehicle: vi.fn<DeviceDirectory["unmapVehicle"]>(),
+  announce: vi.fn<DeviceDirectory["announce"]>(),
 };
 const app = () => createApp({ db, deviceDirectory: directory });
 
@@ -42,6 +43,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   directory.markKnown.mockReset().mockResolvedValue(undefined);
   directory.forget.mockReset().mockResolvedValue(undefined);
+  directory.announce.mockReset().mockResolvedValue(undefined);
   await seedPlatformUser(db, "ops@bustrack.test", {
     role: "OPS",
     permissions: ["platform.device.manage"],
@@ -152,6 +154,19 @@ describe("allocation", () => {
     expect(directory.markKnown).toHaveBeenCalledWith(
       expect.arrayContaining([IMEI(1), IMEI(2)]),
     );
+    expect(directory.announce).toHaveBeenCalledWith(
+      expect.arrayContaining([IMEI(1), IMEI(2)]),
+    );
+  });
+
+  it("announces an allocation only after it is committed", async () => {
+    const id = await seedDevice(db, IMEI(1));
+    let status: string | undefined;
+    directory.announce.mockImplementation(async () => {
+      status = (await db("devices").where({ id }).first()).status;
+    });
+    await post("/allocate", { organizationId: orgId, deviceIds: [id] });
+    expect(status).toBe("ALLOCATED");
   });
 
   it("never allocates a device twice: the whole batch fails and nothing moves", async () => {

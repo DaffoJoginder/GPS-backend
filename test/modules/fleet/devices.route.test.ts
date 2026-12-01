@@ -39,6 +39,7 @@ const directory = {
   forget: vi.fn<DeviceDirectory["forget"]>(),
   mapVehicle: vi.fn<DeviceDirectory["mapVehicle"]>(),
   unmapVehicle: vi.fn<DeviceDirectory["unmapVehicle"]>(),
+  announce: vi.fn<DeviceDirectory["announce"]>(),
 };
 const app = () =>
   createApp({ db, deviceDirectory: directory, geocoder: new FakeGeocoder() });
@@ -92,6 +93,7 @@ describe("installing a device", () => {
       "INSTALLED",
     );
     expect(directory.mapVehicle).toHaveBeenCalledWith(IMEI(1), busA);
+    expect(directory.announce).toHaveBeenCalledWith([IMEI(1)]);
 
     const history = await get(siteAdmin, `/api/vehicles/${busA}/devices`);
     expect(history.body.data).toEqual([
@@ -175,6 +177,26 @@ describe("installing a device", () => {
       "ALLOCATED",
     );
     expect(await db("vehicle_devices")).toEqual([]);
+    expect(directory.announce).not.toHaveBeenCalled();
+  });
+
+  it("tells telemetry workers only once the install is committed", async () => {
+    // A worker reloads the mapping from Postgres when it hears the IMEI, so
+    // the install must already be visible to other connections by then.
+    let visible: unknown[] | undefined;
+    directory.announce.mockImplementation(async () => {
+      visible = await db("vehicle_devices").whereNull("removed_at");
+    });
+    const device = await allocated(1);
+    expect((await install(admin, busA, device)).status).toBe(200);
+    expect(visible).toHaveLength(1);
+    expect(directory.mapVehicle.mock.invocationCallOrder[0]).toBeLessThan(
+      directory.announce.mock.invocationCallOrder[0],
+    );
+
+    visible = undefined;
+    expect((await uninstall(admin, busA)).status).toBe(200);
+    expect(visible).toEqual([]);
   });
 });
 

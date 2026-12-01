@@ -5,10 +5,11 @@ import type { DeviceDirectory } from "./device-directory.js";
 /**
  * The gateway allow-list and IMEI → vehicle map in Valkey
  * (`bustrack:known:imei:{imei}`, `bustrack:imei:vehicle:{imei}`, the keys
- * GPS-ProtocolServer's `RedisImeiDirectory` reads). Each change also
- * publishes the IMEI on `bustrack:directory` so telemetry workers drop their
- * cached device → vehicle mapping. Writes are idempotent; an error throws, so
- * the device transaction that called it rolls back.
+ * GPS-ProtocolServer's `RedisImeiDirectory` reads). `announce` publishes
+ * IMEIs on `bustrack:directory` so telemetry workers drop their cached
+ * device → vehicle mapping; it is separate from the writes so callers can
+ * send it after commit (see withDirectoryChanges). Writes are idempotent; an
+ * error throws, so the device transaction that called it rolls back.
  */
 export class ValkeyDeviceDirectory implements DeviceDirectory {
   constructor(
@@ -28,7 +29,6 @@ export class ValkeyDeviceDirectory implements DeviceDirectory {
     const multi = this.redis.multi();
     for (const imei of imeis) {
       multi.del(this.keys.knownImei(imei), this.keys.imeiVehicle(imei));
-      multi.publish(this.keys.directoryChannel, imei);
     }
     await exec(multi);
   }
@@ -38,18 +38,19 @@ export class ValkeyDeviceDirectory implements DeviceDirectory {
       this.redis
         .multi()
         .set(this.keys.imeiVehicle(imei), vehicleId)
-        .set(this.keys.knownImei(imei), "1")
-        .publish(this.keys.directoryChannel, imei),
+        .set(this.keys.knownImei(imei), "1"),
     );
   }
 
   async unmapVehicle(imei: string): Promise<void> {
-    await exec(
-      this.redis
-        .multi()
-        .del(this.keys.imeiVehicle(imei))
-        .publish(this.keys.directoryChannel, imei),
-    );
+    await this.redis.del(this.keys.imeiVehicle(imei));
+  }
+
+  async announce(imeis: string[]): Promise<void> {
+    if (imeis.length === 0) return;
+    const multi = this.redis.multi();
+    for (const imei of imeis) multi.publish(this.keys.directoryChannel, imei);
+    await exec(multi);
   }
 }
 

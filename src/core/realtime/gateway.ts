@@ -128,6 +128,12 @@ export function attachRealtime(
 
   function connect(ws: WebSocket): void {
     let conn: Connection | undefined;
+    /**
+     * Set by the close handler. signIn and subscribe check it after every
+     * await: the close handler only cleans up what exists when it runs, so
+     * anything registered after a mid-await close would never be removed.
+     */
+    let closed = false;
     let alive = true;
     let expiryTimer: NodeJS.Timeout | undefined;
     let revalidateTimer: NodeJS.Timeout | undefined;
@@ -166,6 +172,9 @@ export function attachRealtime(
         ws.close(CLOSE_UNAUTHORIZED, "unauthorized");
         return;
       }
+      // The socket closed while the actor was being resolved: registering it
+      // now would leak the connection and its revalidate timer for good.
+      if (closed) return;
       const sockets = byUser.get(actor.userId) ?? new Set<Connection>();
       if (sockets.size >= MAX_SOCKETS_PER_USER) {
         ws.close(CLOSE_TOO_MANY_SOCKETS, "too many sockets");
@@ -243,6 +252,7 @@ export function attachRealtime(
         send({ type: "error", code: "realtime.roomDenied", room: name });
         return;
       }
+      if (closed) return; // closed during canJoin: don't add a dead socket to the room
       join(c, name);
       send({ type: "subscribed", room: name });
     }
@@ -299,6 +309,7 @@ export function attachRealtime(
       );
     });
     ws.on("close", () => {
+      closed = true;
       clearTimeout(authTimer);
       clearTimeout(expiryTimer);
       clearInterval(revalidateTimer);

@@ -11,6 +11,7 @@ export {
   LogDeviceDirectory,
   ValkeyDeviceDirectory,
   syncDeviceDirectory,
+  withDirectoryChanges,
 } from "./device/index.js";
 export type { DirectorySyncResult } from "./device/index.js";
 export type { DeviceDirectory } from "./device/index.js";
