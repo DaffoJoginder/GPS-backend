@@ -67,7 +67,7 @@ export class PasswordService {
     // Not awaited: a known account must not answer slower, or differently
     // when the provider fails, than an unknown one.
     this.notifier.inBackground("password-reset", () =>
-      this.notifier.sendPasswordReset(to, token),
+      this.notifier.sendPasswordReset(to, token, audience),
     );
   }
 

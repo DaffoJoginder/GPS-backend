@@ -10,6 +10,10 @@ export interface DirectoryQuery {
   statuses?: string[];
   roleIds?: string[];
   siteIds?: string[];
+  /** Only users with one of these personas. */
+  personas?: string[];
+  /** Never users with one of these personas (e.g. `rider` hides parents). */
+  excludePersonas?: string[];
   /**
    * Null: every user of the organisation. Otherwise the actor's sites: only
    * users with no ORG-scoped assignment and at least one assignment at one of
@@ -62,13 +66,13 @@ export class DirectoryRepository extends UsersRepository {
     orgId: string,
     query: DirectoryQuery,
   ): Promise<PaginateResult<User>> {
-    const { visibleSites, roleIds, siteIds } = query;
+    const { visibleSites, roleIds, siteIds, excludePersonas } = query;
     return this.paginate(orgId, {
       page: query.page,
       pageSize: query.pageSize,
       search: query.search,
       searchColumns: ["name", "email", "phone"],
-      filters: { status: query.statuses },
+      filters: { status: query.statuses, persona: query.personas },
       orderBy: [
         { column: "name", direction: "asc", ignoreCase: true },
         { column: "id", direction: "asc" },
@@ -95,6 +99,9 @@ export class DirectoryRepository extends UsersRepository {
               )
               .whereIn("urs.site_id", visibleSites),
           );
+        }
+        if (excludePersonas?.length) {
+          q.whereNotIn(`${Tables.USERS}.persona`, excludePersonas);
         }
         if (roleIds?.length) {
           this.assignmentExists(q, (sub) => sub.whereIn("ur.role_id", roleIds));

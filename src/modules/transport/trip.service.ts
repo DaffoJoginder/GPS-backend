@@ -281,8 +281,12 @@ export class TripsService {
 
   /**
    * Swaps the vehicle and/or crew of one open trip (breakdown, absence).
-   * Each must be the organisation's, at the trip's site or site-less, and
-   * usable: an ACTIVE vehicle; an ACTIVE driver/attendant of that kind.
+   * Only fields present in the body are touched, and a field sent with the
+   * trip's current value is a no-op: it isn't re-checked, so a crew member
+   * who has since gone INACTIVE doesn't block swapping the vehicle. Every
+   * changed value must be the organisation's, at the trip's site or
+   * site-less, and usable: an ACTIVE vehicle; an ACTIVE driver/attendant of
+   * that kind.
    */
   async reassign(
     actor: Actor,
@@ -291,7 +295,7 @@ export class TripsService {
   ): Promise<TripDetail> {
     const { orgId, trip } = await this.load(actor, id, "manage");
     const patch: Partial<Trip> = {};
-    if (body.vehicleId !== undefined) {
+    if (body.vehicleId !== undefined && body.vehicleId !== trip.vehicle_id) {
       if (body.vehicleId !== null) {
         const vehicle = await this.repos.vehicles.findById(
           orgId,
@@ -317,7 +321,7 @@ export class TripsService {
       ["attendantStaffId", "attendant_staff_id", "ATTENDANT"],
     ] as const) {
       const staffId = body[field];
-      if (staffId === undefined) continue;
+      if (staffId === undefined || staffId === trip[column]) continue;
       if (staffId !== null) {
         const staff = await this.repos.staff.findById(orgId, staffId);
         if (!staff) throw new HttpError(404, MessageKey.FLEET_STAFF_NOT_FOUND);

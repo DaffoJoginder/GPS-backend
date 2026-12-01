@@ -47,6 +47,14 @@ export interface OrgUsage {
   passengers: number;
 }
 
+/** A row of the organisation picker (GET /api/platform/organizations/options). */
+export interface OrgOption {
+  id: string;
+  name: string;
+  slug: string;
+  status: OrgStatus;
+}
+
 export interface OrgListItem {
   id: string;
   name: string;

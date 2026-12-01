@@ -233,7 +233,9 @@ export class StaffService {
     if (body.phone !== undefined) {
       await this.assertPhoneFree(orgId, body.phone, staff.id);
     }
-    if (body.userId !== undefined) {
+    // Only a new link is checked: re-sending the current user (even one since
+    // deactivated) is a no-op, and null unlinks without any lookup.
+    if (body.userId != null && body.userId !== staff.user_id) {
       await this.assertLinkable(orgId, body.userId, staff.id);
     }
     const patch: Partial<StaffProfile> = { updated_at: new Date() };
@@ -243,7 +245,9 @@ export class StaffService {
     if (body.email !== undefined) patch.email = body.email;
     if (body.status !== undefined) patch.status = body.status;
     if (body.siteId !== undefined) patch.site_id = body.siteId;
-    if (body.userId !== undefined) patch.user_id = body.userId;
+    if (body.userId !== undefined && body.userId !== staff.user_id) {
+      patch.user_id = body.userId;
+    }
     if (body.licenceNumber !== undefined) {
       patch.licence_number = body.licenceNumber;
     }

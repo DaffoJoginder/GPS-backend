@@ -125,6 +125,57 @@ describe("GET /api/users", () => {
       (await get(admin, "/api/users?status=INVITED")).body.data,
     ).toHaveLength(0);
   });
+
+  it("filters by persona and excludePersona, with the total following the filter", async () => {
+    await seedUser(db, orgId, {
+      email: "dan@alpha.test",
+      name: "Dan Driver",
+      persona: "driver",
+    });
+    await seedUser(db, orgId, {
+      email: "ann@alpha.test",
+      name: "Ann Attendant",
+      persona: "attendant",
+    });
+    await seedUser(db, orgId, {
+      phone: "+919800000001",
+      email: null,
+      name: "Dana Parent",
+      persona: "rider",
+    });
+    const names = (res: request.Response) =>
+      res.body.data.map((u: { name: string }) => u.name);
+
+    const noParents = await get(admin, "/api/users?excludePersona=rider");
+    expect(noParents.status).toBe(200);
+    expect(names(noParents)).toEqual([
+      "Ann Attendant",
+      "Dan Driver",
+      "Olga Admin",
+      "Sam Site",
+    ]);
+    expect(noParents.body.meta.total).toBe(4);
+
+    const crew = await get(admin, "/api/users?persona=driver,attendant");
+    expect(names(crew)).toEqual(["Ann Attendant", "Dan Driver"]);
+    expect(crew.body.meta.total).toBe(2);
+
+    const searched = await get(
+      admin,
+      "/api/users?search=driver&excludePersona=rider",
+    );
+    expect(names(searched)).toEqual(["Dan Driver"]);
+    expect(searched.body.meta.total).toBe(1);
+    expect(
+      names(await get(admin, "/api/users?search=dan&persona=rider")),
+    ).toEqual(["Dana Parent"]);
+
+    for (const bad of ["persona=driver,pilot", "excludePersona=parent"]) {
+      const res = await get(admin, `/api/users?${bad}`);
+      expect(res.status).toBe(400);
+      expect(res.body.error.messageKey).toBe("listQuery.invalid");
+    }
+  });
 });
 
 describe("site-scoped admins and ORG-scoped users (review C2)", () => {

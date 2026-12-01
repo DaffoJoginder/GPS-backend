@@ -182,6 +182,50 @@ describe("staff profiles", () => {
     expect(unlinked.body.data.userId).toBeNull();
   });
 
+  it("re-checks the linked account only when it changes", async () => {
+    const created = await send("post", admin, "/api/staff", {
+      ...raj,
+      userId: driverUserId,
+    });
+    expect(created.status).toBe(201);
+    const path = `/api/staff/${created.body.data.id}`;
+    await db("users")
+      .where({ id: driverUserId })
+      .update({ status: "INACTIVE" });
+
+    // The edit form sends the same (now inactive) userId back.
+    const edited = await send("patch", admin, path, {
+      name: "Raj K.",
+      phone: "+91 98000 00077",
+      userId: driverUserId,
+    });
+    expect(edited.status).toBe(200);
+    expect(edited.body.data).toMatchObject({
+      name: "Raj K.",
+      phone: "+919800000077",
+      userId: driverUserId,
+    });
+    const deactivated = await send("patch", admin, path, {
+      status: "INACTIVE",
+      userId: driverUserId,
+    });
+    expect(deactivated.status).toBe(200);
+    expect(deactivated.body.data.status).toBe("INACTIVE");
+
+    // A different inactive user is still refused.
+    const other = await seedUser(db, orgId, {
+      email: "gone@alpha.test",
+      status: "INACTIVE",
+    });
+    const relink = await send("patch", admin, path, { userId: other });
+    expect(relink.status).toBe(404);
+    expect(relink.body.error.messageKey).toBe("fleet.staffUserNotFound");
+
+    const unlinked = await send("patch", admin, path, { userId: null });
+    expect(unlinked.status).toBe(200);
+    expect(unlinked.body.data.userId).toBeNull();
+  });
+
   it("keeps a SITE-scoped manager to staff at their sites", async () => {
     const atB = await seedStaff(db, orgId, "+919800000002", { site_id: siteB });
     const siteless = await seedStaff(db, orgId, "+919800000003");

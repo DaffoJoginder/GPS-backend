@@ -53,8 +53,19 @@ export class AuthNotifier {
     );
   }
 
-  async sendPasswordReset(to: Identifier, token: string): Promise<void> {
-    const url = this.link("/reset-password", token);
+  /**
+   * `audience` tells the reset page where "Sign in" goes afterwards
+   * (`/platform/login` for BusTrack staff); the token alone decides what the
+   * reset may change, so the parameter grants nothing.
+   */
+  async sendPasswordReset(
+    to: Identifier,
+    token: string,
+    audience: "tenant" | "platform" = "tenant",
+  ): Promise<void> {
+    const url =
+      this.link("/reset-password", token) +
+      (audience === "platform" ? "&audience=platform" : "");
     if (to.kind === "phone") {
       await this.sms.send(to.value, `Reset your BusTrack password: ${url}`);
       return;

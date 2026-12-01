@@ -5,7 +5,7 @@ import {
   OrganizationsRepository,
   type Organization,
 } from "../../auth/index.js";
-import type { OrgStatus, OrgUsage } from "./organization.model.js";
+import type { OrgOption, OrgStatus, OrgUsage } from "./organization.model.js";
 
 /** The platform's view of `organizations`: every tenant, listed and counted. */
 export class PlatformOrganizationsRepository extends OrganizationsRepository {
@@ -31,6 +31,25 @@ export class PlatformOrganizationsRepository extends OrganizationsRepository {
         { column: "id", direction: "asc" },
       ],
     });
+  }
+
+  /** Picker rows: name or slug matches `search` (case-insensitive), by name. */
+  async options(
+    search: string | undefined,
+    limit: number,
+  ): Promise<OrgOption[]> {
+    const q = this.query()
+      .select("id", "name", "slug", "status")
+      .orderByRaw("lower(name) asc")
+      .orderBy("id", "asc")
+      .limit(limit);
+    if (search) {
+      const pattern = `%${search.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      q.where((w) =>
+        w.whereILike("name", pattern).orWhereILike("slug", pattern),
+      );
+    }
+    return (await q) as OrgOption[];
   }
 
   /** Inserts unless the slug is taken (also by a concurrent request); undefined then. */

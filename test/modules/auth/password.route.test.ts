@@ -43,7 +43,7 @@ async function forgot(
   const res = await request(app()).post(path).send(body);
   const text = send.mock.calls.at(-1)?.[0].text;
   send.mockRestore();
-  return { res, token: text?.match(/token=([\w-]+)/)?.[1] };
+  return { res, text, token: text?.match(/token=([\w-]+)/)?.[1] };
 }
 
 const reset = (token: string, password: string) =>
@@ -72,6 +72,7 @@ describe("password reset", () => {
       expect(res.body.data).toEqual({ sent: true });
     }
     expect(known.token).toBeTruthy();
+    expect(known.text).not.toContain("audience=");
     expect(unknown.token).toBeUndefined();
     expect(otherOrg.token).toBeUndefined();
   });
@@ -196,11 +197,13 @@ describe("password reset", () => {
 
   it("resets a platform user's password through the platform flow", async () => {
     await seedPlatformUser(db, "ops@platform.test");
-    const { res, token } = await forgot(
+    const { res, token, text } = await forgot(
       { email: "ops@platform.test" },
       "/api/auth/platform/password/forgot",
     );
     expect(res.status).toBe(202);
+    // The link tells the reset page to send staff back to the platform login.
+    expect(text).toMatch(/\/reset-password\?token=[\w-]+&audience=platform/);
     expect((await reset(token!, "NewPassw0rd")).status).toBe(204);
     const ok = await request(app())
       .post("/api/auth/platform/login")

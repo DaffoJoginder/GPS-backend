@@ -10,7 +10,7 @@ import {
   updateOrganizationSchema,
 } from "../organization.validation.js";
 
-/** /api/platform/organizations — platform.org.manage. */
+/** /api/platform/organizations — platform.org.manage (the picker also billing/device staff). */
 export function createOrganizationRouter(
   guards: AuthGuards,
   orgs: OrganizationsService,
@@ -23,6 +23,16 @@ export function createOrganizationRouter(
   const router = Router();
   router.get("/", manage, controller.list);
   router.post("/", manage, body(createOrganizationSchema), controller.create);
+  // Before "/:id", so "options" isn't read as an id.
+  router.get(
+    "/options",
+    guards.requireAnyPermission(
+      "platform.org.manage",
+      "platform.billing.manage",
+      "platform.device.manage",
+    ),
+    controller.options,
+  );
   router.get("/:id", manage, controller.get);
   router.patch(
     "/:id",

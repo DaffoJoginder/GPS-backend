@@ -291,3 +291,111 @@ describe("authorisation", () => {
     }
   });
 });
+
+describe("GET /api/platform/organizations/options", () => {
+  const options = (token: string | undefined, query = "") => {
+    const req = request(app()).get(
+      `/api/platform/organizations/options${query}`,
+    );
+    return token ? req.set(bearer(token)) : req;
+  };
+
+  it("lets billing, device and org staff pick an organisation, ordered by name", async () => {
+    await seedOrg(db, "zeta", { name: "Zeta Academy" });
+    await seedOrg(db, "alpha", { name: "alpha School", status: "TRIAL" });
+    await seedOrg(db, "mid", { name: "Middle School", status: "SUSPENDED" });
+    const staff: [string, string, string[]][] = [
+      ["fin@bustrack.test", "FINANCE", ["platform.billing.manage"]],
+      ["ops@bustrack.test", "OPS", ["platform.device.manage"]],
+      ["ps@bustrack.test", "PS", ["platform.org.manage"]],
+    ];
+    for (const [email, role, permissions] of staff) {
+      await seedPlatformUser(db, email, { role, permissions });
+      const token = (await platformLogin(app(), email)).accessToken;
+      const res = await options(token);
+      expect(res.status).toBe(200);
+      expect(res.body.meta).toBeUndefined();
+      expect(res.body.data).toEqual([
+        {
+          id: expect.any(String),
+          name: "alpha School",
+          slug: "alpha",
+          status: "TRIAL",
+        },
+        {
+          id: expect.any(String),
+          name: "Middle School",
+          slug: "mid",
+          status: "SUSPENDED",
+        },
+        {
+          id: expect.any(String),
+          name: "Zeta Academy",
+          slug: "zeta",
+          status: "ACTIVE",
+        },
+      ]);
+    }
+  });
+
+  it("narrows by name or slug and respects limit", async () => {
+    await seedOrg(db, "dps-north", { name: "Delhi Public School North" });
+    await seedOrg(db, "kvs", { name: "Kendriya Vidyalaya" });
+    await seedOrg(db, "abc", { name: "Public Academy" });
+    const names = async (query: string) =>
+      (await options(admin, query)).body.data.map(
+        (o: { name: string }) => o.name,
+      );
+    expect(await names("?search=%20PUBLIC%20")).toEqual([
+      "Delhi Public School North",
+      "Public Academy",
+    ]);
+    expect(await names("?search=KVS")).toEqual(["Kendriya Vidyalaya"]);
+    expect(await names("?search=100%25")).toEqual([]);
+    expect(await names("?limit=2")).toEqual([
+      "Delhi Public School North",
+      "Kendriya Vidyalaya",
+    ]);
+    expect(await names("?search=public&limit=1")).toEqual([
+      "Delhi Public School North",
+    ]);
+    for (const bad of ["?limit=0", "?limit=51", "?limit=x", "?limit=1.5"]) {
+      const res = await options(admin, bad);
+      expect(res.status).toBe(400);
+      expect(res.body.error.messageKey).toBe("platform.invalidRequest");
+    }
+    const many = await options(admin);
+    expect(many.body.data).toHaveLength(3);
+  });
+
+  it("caps the default at 20 rows", async () => {
+    for (let i = 0; i < 25; i++) {
+      await seedOrg(db, `org-${String(i).padStart(2, "0")}`);
+    }
+    expect((await options(admin)).body.data).toHaveLength(20);
+    expect((await options(admin, "?limit=50")).body.data).toHaveLength(25);
+  });
+
+  it("refuses platform staff without any of the three permissions, tenant tokens and anonymous calls", async () => {
+    await seedPlatformUser(db, "plans@bustrack.test", {
+      role: "FINANCE",
+      permissions: ["platform.plan.manage", "platform.dashboard.view"],
+    });
+    const none = (await platformLogin(app(), "plans@bustrack.test"))
+      .accessToken;
+    const asNone = await options(none);
+    expect(asNone.status).toBe(403);
+    expect(asNone.body.error.messageKey).toBe("auth.forbidden");
+
+    const orgId = await seedOrg(db, "alpha");
+    await seedUser(db, orgId, {
+      email: "o@alpha.test",
+      roles: [{ role: "org_admin" }],
+    });
+    const tenant = (await login(app(), "alpha", "o@alpha.test")).accessToken;
+    const asTenant = await options(tenant);
+    expect(asTenant.status).toBe(403);
+    expect(asTenant.body.error.messageKey).toBe("auth.wrongAudience");
+    expect((await options(undefined)).status).toBe(401);
+  });
+});

@@ -76,3 +76,16 @@ export const organizationStatusSchema = z
     message: "cancelling needs confirm: true",
   });
 export type OrganizationStatusBody = z.infer<typeof organizationStatusSchema>;
+
+export const organizationOptionsQuerySchema = z.object({
+  search: z
+    .string()
+    .trim()
+    .max(120)
+    .optional()
+    .transform((v) => (v ? v : undefined)),
+  limit: z.coerce.number().int().min(1).max(50).optional().default(20),
+});
+export type OrganizationOptionsQuery = z.infer<
+  typeof organizationOptionsQuerySchema
+>;

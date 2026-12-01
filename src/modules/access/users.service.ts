@@ -295,6 +295,8 @@ export class UsersService {
         statuses: query.filters.status,
         roleIds: query.filters.roleId,
         siteIds: query.filters.siteId,
+        personas: query.filters.persona,
+        excludePersonas: query.filters.excludePersona,
         visibleSites: siteFilter(actor, "user.view"),
       },
     );

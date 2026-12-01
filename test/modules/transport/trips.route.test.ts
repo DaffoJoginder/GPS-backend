@@ -504,4 +504,59 @@ describe("trip lifecycle", () => {
     const closed = await send("patch", admin, path, { vehicleId: null });
     expect(closed.status).toBe(409);
   });
+
+  it("swaps only the vehicle while the unchanged driver has gone INACTIVE", async () => {
+    const trip = await seedTrip(db, orgId, siteA, route, {
+      vehicle_id: bus,
+      driver_staff_id: driverStaff,
+    });
+    await db("staff_profiles")
+      .where({ id: driverStaff })
+      .update({ status: "INACTIVE" });
+    const spare = await seedVehicle(db, orgId, "KA09", { site_id: siteA });
+    const path = `/api/trips/${trip}`;
+
+    const vehicleOnly = await send("patch", admin, path, { vehicleId: spare });
+    expect(vehicleOnly.status).toBe(200);
+    expect(vehicleOnly.body.data).toMatchObject({
+      vehicle: { id: spare },
+      driver: { id: driverStaff },
+    });
+
+    // The form echoes the unchanged driver: still no re-check.
+    const echoed = await send("patch", admin, path, {
+      vehicleId: bus,
+      driverStaffId: driverStaff,
+      attendantStaffId: null,
+    });
+    expect(echoed.status).toBe(200);
+    expect(echoed.body.data).toMatchObject({
+      vehicle: { id: bus },
+      driver: { id: driverStaff },
+      attendant: null,
+    });
+
+    // Changed values are still checked: another site's vehicle, an inactive driver.
+    const atB = await seedVehicle(db, orgId, "KB09", { site_id: siteB });
+    const wrongSite = await send("patch", admin, path, {
+      vehicleId: atB,
+      driverStaffId: driverStaff,
+    });
+    expect(wrongSite.status).toBe(400);
+    expect(wrongSite.body.error.messageKey).toBe("transport.vehicleWrongSite");
+    const otherInactive = await seedStaff(db, orgId, "+919800000009", {
+      status: "INACTIVE",
+    });
+    await db("trips").where({ id: trip }).update({ driver_staff_id: null });
+    const relink = await send("patch", admin, path, {
+      driverStaffId: driverStaff,
+    });
+    expect(relink.status).toBe(409);
+    expect(relink.body.error.messageKey).toBe("transport.staffUnavailable");
+    expect(
+      (await send("patch", admin, path, { driverStaffId: otherInactive }))
+        .status,
+    ).toBe(409);
+    expect((await send("patch", admin, path, {})).status).toBe(400);
+  });
 });

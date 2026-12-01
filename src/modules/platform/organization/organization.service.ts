@@ -25,10 +25,12 @@ import {
   RESERVED_ORG_SLUGS,
   type OrgDetail,
   type OrgListItem,
+  type OrgOption,
   type OrgUsage,
 } from "./organization.model.js";
 import type {
   CreateOrganizationBody,
+  OrganizationOptionsQuery,
   OrganizationStatusBody,
   UpdateOrganizationBody,
 } from "./organization.validation.js";
@@ -99,6 +101,10 @@ export class OrganizationsService {
       query.page,
       query.pageSize,
     );
+  }
+
+  async options(query: OrganizationOptionsQuery): Promise<OrgOption[]> {
+    return this.repos.orgs.options(query.search, query.limit);
   }
 
   async detail(id: string): Promise<OrgDetail> {

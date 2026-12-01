@@ -1,5 +1,5 @@
 import type { Request, Response } from "express";
-import { getActor } from "../../../core/authorization/index.js";
+import { getActor, PERSONAS } from "../../../core/authorization/index.js";
 import {
   HttpError,
   parseListQuery,
@@ -25,6 +25,13 @@ function idParam(req: Request, notFound: MessageKey): string {
   const id = String(req.params.id);
   if (!UUID.test(id)) throw new HttpError(404, notFound);
   return id;
+}
+
+/** A persona filter may only name known personas; anything else is a bad list query. */
+function assertPersonas(values: string[] | undefined): void {
+  if (values?.some((v) => !(PERSONAS as readonly string[]).includes(v))) {
+    throw new HttpError(400, MessageKey.LIST_QUERY_INVALID);
+  }
 }
 
 const roleId = (req: Request) => idParam(req, MessageKey.ACCESS_ROLE_NOT_FOUND);
@@ -84,8 +91,10 @@ export function createAccessController(deps: {
 
     async listUsers(req: Request, res: Response): Promise<void> {
       const query = parseListQuery(req, {
-        filterKeys: ["status", "roleId", "siteId"],
+        filterKeys: ["status", "roleId", "siteId", "persona", "excludePersona"],
       });
+      assertPersonas(query.filters.persona);
+      assertPersonas(query.filters.excludePersona);
       const result = await users.list(getActor(req), query);
       sendSuccess(res, 200, result.data, result.meta);
     },
