@@ -233,6 +233,21 @@ describe("GET /api/field/trips/:id", () => {
     expect(att.body.data.actions).toMatchObject({ start: false, end: false });
   });
 
+  it("gives crew their trip's roster but not the passenger directory (no rider or guardian data)", async () => {
+    for (const crew of [driver, attendant]) {
+      const roster = await get(crew, `/api/field/trips/${myTrip}`);
+      expect(roster.status).toBe(200);
+      expect(roster.body.data.roster.stops[0].passengers[0].id).toBe(rider);
+
+      const list = await get(crew, "/api/passengers");
+      expect(list.status).toBe(403);
+      const one = await get(crew, `/api/passengers/${rider}`);
+      expect(one.status).toBe(403);
+      const guardians = await get(crew, `/api/passengers/${rider}/guardians`);
+      expect(guardians.status).toBe(403);
+    }
+  });
+
   it("refuses anyone not on the crew, even site staff (403), and other organisations (404)", async () => {
     const other = await get(otherDriver, `/api/field/trips/${myTrip}`);
     expect(other.status).toBe(403);
