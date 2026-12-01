@@ -76,6 +76,32 @@ describe("password reset", () => {
     expect(otherOrg.token).toBeUndefined();
   });
 
+  it("answers a known account the same when the mail provider fails or is slow (no enumeration)", async () => {
+    const orgId = await seedOrg(db, "alpha");
+    await seedUser(db, orgId, { email: "a@alpha.test" });
+    await seedUser(db, orgId, { email: "b@alpha.test" });
+    const send = vi
+      .spyOn(LogMailProvider.prototype, "send")
+      .mockRejectedValueOnce(new Error("provider down"))
+      .mockImplementationOnce(
+        () => new Promise((resolve) => setTimeout(resolve, 3000)),
+      );
+    const ask = (identifier: string) =>
+      request(app())
+        .post("/api/auth/password/forgot")
+        .send({ orgSlug: "alpha", identifier });
+
+    const failed = await ask("a@alpha.test");
+    expect(failed.status).toBe(202);
+    expect(failed.body.data).toEqual({ sent: true });
+
+    const started = Date.now();
+    const slow = await ask("b@alpha.test");
+    expect(slow.status).toBe(202);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it("sets the new password, bumps the token version and signs every session out", async () => {
     const orgId = await seedOrg(db, "alpha");
     await seedUser(db, orgId, {

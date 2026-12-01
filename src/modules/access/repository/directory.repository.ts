@@ -37,6 +37,18 @@ export class DirectoryRepository extends UsersRepository {
     });
   }
 
+  /**
+   * Row-locks the organisation until the transaction ends, so concurrent
+   * seat checks and last-Org-Admin checks run one at a time.
+   */
+  async lockOrganization(orgId: string): Promise<void> {
+    if (!orgId) throw new Error("organizations: an orgId is required");
+    await this.db(Tables.ORGANIZATIONS)
+      .where({ id: orgId })
+      .forUpdate()
+      .first("id");
+  }
+
   /** Staff seats in use against the plan's user limit: invited or active, parents excluded. */
   async countSeats(orgId: string): Promise<number> {
     const [row] = (await this.scoped(orgId)

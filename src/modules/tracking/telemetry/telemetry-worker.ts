@@ -159,7 +159,23 @@ export class TelemetryWorker {
   private readonly loops: Promise<void>[] = [];
   private invalidations: Redis | null = null;
   private running = false;
-  private failures = 0;
+  /**
+   * Consecutive failed batches per stream, and when that stream may be
+   * reclaimed again. Kept per stream, so one poisoned stream neither backs
+   * off the others nor gets reset by their healthy batches.
+   */
+  private readonly failures: Record<StreamKind, number> = {
+    positions: 0,
+    status: 0,
+    alarms: 0,
+    lbs: 0,
+  };
+  private readonly retryAt: Record<StreamKind, number> = {
+    positions: 0,
+    status: 0,
+    alarms: 0,
+    lbs: 0,
+  };
   private readonly now: () => Date;
 
   constructor(private readonly deps: TelemetryWorkerDeps) {
@@ -238,11 +254,7 @@ export class TelemetryWorker {
     const reader = new StreamGroup(this.connection(), this.groups[kind].opts);
     while (this.running) {
       try {
-        if (this.failures > 0) {
-          await sleep(
-            Math.min(1000 * 2 ** (this.failures - 1), MAX_BACKOFF_MS),
-          );
-        }
+        if (this.failures[kind] > 0) await sleep(this.backoffMs(kind));
         const messages = await reader.readNew(
           this.deps.config.batchSize,
           BLOCK_MS,
@@ -250,7 +262,7 @@ export class TelemetryWorker {
         if (messages.length > 0) await this.handle(kind, messages);
       } catch (err) {
         if (!this.running) break;
-        this.failures += 1;
+        this.failed(kind);
         this.deps.logger.warn({ err, stream: kind }, "telemetry read failed");
       }
     }
@@ -273,10 +285,11 @@ export class TelemetryWorker {
           await this.handleLbs(messages);
           break;
       }
-      this.failures = 0;
+      this.failures[kind] = 0;
+      this.retryAt[kind] = 0;
     } catch (err) {
       // Nothing unacknowledged is lost: it is reclaimed after reclaimIdleMs.
-      this.failures += 1;
+      this.failed(kind);
       this.deps.logger.warn(
         { err, stream: kind, count: messages.length },
         "telemetry batch failed; will be retried",
@@ -284,14 +297,25 @@ export class TelemetryWorker {
     }
   }
 
+  /** Backoff after the stream's consecutive failures: 1 s, 2 s, 4 s, … up to MAX_BACKOFF_MS. */
+  private backoffMs(kind: StreamKind): number {
+    return Math.min(1000 * 2 ** (this.failures[kind] - 1), MAX_BACKOFF_MS);
+  }
+
+  private failed(kind: StreamKind): void {
+    this.failures[kind] += 1;
+    this.retryAt[kind] = this.now().getTime() + this.backoffMs(kind);
+  }
+
   /**
    * Retries messages stuck pending (failed batch, crashed replica) and
-   * dead-letters those out of attempts. Paused while failures repeat, so an
-   * outage doesn't burn through delivery attempts.
+   * dead-letters those out of attempts. A stream whose batches keep failing
+   * is skipped until its backoff has passed, so an outage doesn't burn
+   * through delivery attempts; the other streams are reclaimed as usual.
    */
   async reclaim(): Promise<void> {
-    if (this.failures > 0) return;
     for (const kind of Object.keys(this.groups) as StreamKind[]) {
+      if (this.now().getTime() < this.retryAt[kind]) continue;
       const result = await this.groups[kind].reclaim(
         this.deps.config.reclaimIdleMs,
         this.deps.config.maxDeliveries,

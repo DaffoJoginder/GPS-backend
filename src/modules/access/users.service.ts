@@ -70,11 +70,16 @@ export class UsersService {
    * 409 when one more staff seat would exceed the plan's user limit. Seats
    * are invited and active non-parent users: parents (persona rider) come
    * with passengers and are capped by the passenger limit, not this one.
+   * Call it inside the transaction after `directory.lockOrganization`, so two
+   * concurrent invites/reactivations can't both take the last seat.
    */
-  private async assertSeatAvailable(orgId: string): Promise<void> {
+  private async assertSeatAvailable(
+    repos: AccessRepos,
+    orgId: string,
+  ): Promise<void> {
     const { limits } = await this.entitlements.forOrg(orgId);
     if (limits.users === null) return;
-    const used = await this.repos.directory.countSeats(orgId);
+    const used = await repos.directory.countSeats(orgId);
     if (used >= limits.users) {
       throw new HttpError(409, MessageKey.ACCESS_PLAN_USER_LIMIT, {
         limit: limits.users,
@@ -206,17 +211,20 @@ export class UsersService {
     };
   }
 
-  /** 409 when the change would leave the organisation without an active Org Admin. */
+  /**
+   * 409 when the change would leave the organisation without an active Org
+   * Admin. Call it inside the transaction after `directory.lockOrganization`,
+   * so two admins demoting/deactivating each other concurrently serialize and
+   * the second one sees the first one's change.
+   */
   private async assertKeepsAnOrgAdmin(
+    repos: AccessRepos,
     orgId: string,
     userId: string,
   ): Promise<void> {
-    const orgAdmin = await this.repos.roles.findSystemByKey("org_admin");
+    const orgAdmin = await repos.roles.findSystemByKey("org_admin");
     if (!orgAdmin) return;
-    const holders = await this.repos.userRoles.activeHolders(
-      orgId,
-      orgAdmin.id,
-    );
+    const holders = await repos.userRoles.activeHolders(orgId, orgAdmin.id);
     if (holders.includes(userId) && holders.length === 1) {
       throw new HttpError(409, MessageKey.ACCESS_LAST_ORG_ADMIN);
     }
@@ -312,9 +320,12 @@ export class UsersService {
       body.roleAssignments,
     );
     await this.assertIdentityFree(orgId, body);
-    if (persona !== "rider") await this.assertSeatAvailable(orgId);
     const invite = this.newInvite();
     const user = await this.transaction(async (repos) => {
+      if (persona !== "rider") {
+        await repos.directory.lockOrganization(orgId);
+        await this.assertSeatAvailable(repos, orgId);
+      }
       const created = await repos.directory.insert(orgId, {
         name: body.name,
         email: body.email ?? null,
@@ -383,8 +394,9 @@ export class UsersService {
       if (user.status === "INACTIVE") {
         throw new HttpError(409, MessageKey.ACCESS_USER_ALREADY_INACTIVE);
       }
-      await this.assertKeepsAnOrgAdmin(orgId, user.id);
       await this.transaction(async (repos) => {
+        await repos.directory.lockOrganization(orgId);
+        await this.assertKeepsAnOrgAdmin(repos, orgId, user.id);
         await repos.directory.update(orgId, user.id, {
           status: "INACTIVE",
           invite_token_hash: null,
@@ -413,8 +425,11 @@ export class UsersService {
       if (user.status === "INVITED" || !user.password_hash) {
         throw new HttpError(409, MessageKey.ACCESS_USER_INVITE_PENDING);
       }
-      if (user.persona !== "rider") await this.assertSeatAvailable(orgId);
       await this.transaction(async (repos) => {
+        if (user.persona !== "rider") {
+          await repos.directory.lockOrganization(orgId);
+          await this.assertSeatAvailable(repos, orgId);
+        }
         await repos.directory.update(orgId, user.id, {
           status: "ACTIVE",
           updated_at: new Date(),
@@ -472,10 +487,11 @@ export class UsersService {
         !a.validUntil &&
         !a.validFrom,
     );
-    if (!keepsOrgAdmin) {
-      await this.assertKeepsAnOrgAdmin(orgId, user.id);
-    }
     await this.transaction(async (repos) => {
+      if (!keepsOrgAdmin) {
+        await repos.directory.lockOrganization(orgId);
+        await this.assertKeepsAnOrgAdmin(repos, orgId, user.id);
+      }
       await repos.userRoles.replaceForUser(orgId, user.id, assignments);
       await repos.directory.update(orgId, user.id, {
         persona,

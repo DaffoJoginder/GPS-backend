@@ -64,7 +64,11 @@ export class PasswordService {
       consumed_at: null,
       created_at: new Date(),
     });
-    await this.notifier.sendPasswordReset(to, token);
+    // Not awaited: a known account must not answer slower, or differently
+    // when the provider fails, than an unknown one.
+    this.notifier.inBackground("password-reset", () =>
+      this.notifier.sendPasswordReset(to, token),
+    );
   }
 
   /** Always 202 for a well-formed request: whether an account exists is never revealed. */

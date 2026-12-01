@@ -511,6 +511,54 @@ describe("delivery worker", () => {
   });
 });
 
+describe("delivery outbox claim", () => {
+  it("never resends a stuck row that used its last attempt: it is marked FAILED", async () => {
+    const exhausted = await seedDelivery(users.admin, "SMS", {
+      status: "SENDING",
+      attempts: 2, // max_attempts is 2
+      locked_until: new Date(Date.now() - 1000),
+    });
+    const retryable = await seedDelivery(users.sitea, "SMS", {
+      status: "SENDING",
+      attempts: 1,
+      locked_until: new Date(Date.now() - 1000),
+    });
+    const sent: string[] = [];
+    const w = createDeliveryWorker({
+      db,
+      sms: {
+        async send(phone) {
+          sent.push(phone);
+          return { messageId: randomUUID() };
+        },
+      },
+      mail: { async send() {} },
+      push: {
+        async send() {
+          return { invalidTokens: [] };
+        },
+      },
+      logger: pino({ level: "silent" }),
+      intervalMs: 1000,
+      batchSize: 10,
+    });
+
+    expect(await w.runOnce()).toBe(1);
+    expect(sent).toEqual(["+919800000002"]);
+    expect(
+      await db("notification_deliveries").where({ id: exhausted }).first(),
+    ).toMatchObject({
+      status: "FAILED",
+      attempts: 2,
+      locked_until: null,
+      last_error: "lease.expired",
+    });
+    expect(
+      await db("notification_deliveries").where({ id: retryable }).first(),
+    ).toMatchObject({ status: "SENT", attempts: 2 });
+  });
+});
+
 describe("POST /api/webhooks/sms", () => {
   const body = (messageId: string, status = "delivered") =>
     JSON.stringify({ messageId, status });

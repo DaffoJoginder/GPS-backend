@@ -12,14 +12,17 @@ import {
 } from "vitest";
 import { createApp } from "../../../src/app.js";
 import { LogMailProvider } from "../../../src/core/mail/index.js";
+import { UserRolesRepository } from "../../../src/modules/access/index.js";
 import { cleanDb, closeTestDb, openTestDb } from "../../helpers/db.js";
 import {
   bearer,
   login,
   roleId,
   seedOrg,
+  seedPlan,
   seedSite,
   seedUser,
+  subscribe,
 } from "../../helpers/fixtures.js";
 
 let db: Knex;
@@ -570,5 +573,131 @@ describe("assignable sites (GET /api/sites/options?permission=user.manage)", () 
     });
     expect(res.status).toBe(404);
     expect(res.body.error.messageKey).toBe("access.siteNotFound");
+  });
+});
+
+describe("concurrent changes (races)", () => {
+  async function twoOrgAdmins() {
+    const otherId = await seedUser(db, orgId, {
+      email: "admin2@alpha.test",
+      persona: "org_admin",
+      roles: [{ role: "org_admin" }],
+    });
+    const other = (await login(app(), "alpha", "admin2@alpha.test"))
+      .accessToken;
+    return { otherId, other };
+  }
+
+  async function activeOrgAdmins(): Promise<number> {
+    const [row] = await db("user_roles as ur")
+      .join("roles as r", "r.id", "ur.role_id")
+      .join("users as u", "u.id", "ur.user_id")
+      .where({
+        "ur.organization_id": orgId,
+        "r.system_key": "org_admin",
+        "ur.scope": "ORG",
+        "u.status": "ACTIVE",
+      })
+      .countDistinct({ count: "ur.user_id" });
+    return Number(row.count);
+  }
+
+  /** Widens the window between reading the admin holders and acting on them. */
+  function slowHolderCheck() {
+    const original = UserRolesRepository.prototype.activeHolders;
+    vi.spyOn(UserRolesRepository.prototype, "activeHolders").mockImplementation(
+      async function (this: UserRolesRepository, orgId, roleId) {
+        const holders = await original.call(this, orgId, roleId);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return holders;
+      },
+    );
+  }
+
+  it("never lets two Org Admins deactivating each other leave the org without one", async () => {
+    const { otherId, other } = await twoOrgAdmins();
+    slowHolderCheck();
+    const results = await Promise.all([
+      request(app())
+        .post(`/api/users/${otherId}/status`)
+        .set(bearer(admin))
+        .send({ action: "DEACTIVATE" }),
+      request(app())
+        .post(`/api/users/${orgAdminId}/status`)
+        .set(bearer(other))
+        .send({ action: "DEACTIVATE" }),
+    ]);
+    const statuses = results.map((r) => r.status).sort();
+    expect(statuses).toEqual([200, 409]);
+    const refused = results.find((r) => r.status === 409)!;
+    expect(refused.body.error.messageKey).toBe("access.lastOrgAdmin");
+    expect(await activeOrgAdmins()).toBe(1);
+  });
+
+  it("never lets two Org Admins demoting each other leave the org without one", async () => {
+    const { otherId, other } = await twoOrgAdmins();
+    slowHolderCheck();
+    const driver = await roleId(db, "driver");
+    const demote = (token: string, id: string) =>
+      request(app())
+        .put(`/api/users/${id}/roles`)
+        .set(bearer(token))
+        .send({ roleAssignments: [{ roleId: driver, scope: "ORG" }] });
+    const results = await Promise.all([
+      demote(admin, otherId),
+      demote(other, orgAdminId),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(await activeOrgAdmins()).toBe(1);
+  });
+
+  it("lets only one of two concurrent invites take the plan's last seat", async () => {
+    // Two seats are taken by the Org Admin and the site admin.
+    await subscribe(db, orgId, await seedPlan(db, { max_users: 3 }));
+    const driver = await roleId(db, "driver");
+    const results = await Promise.all(
+      ["n1@alpha.test", "n2@alpha.test"].map((email) =>
+        invite(admin, {
+          name: "New",
+          email,
+          roleAssignments: [{ roleId: driver, scope: "ORG" }],
+        }),
+      ),
+    );
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+    const refused = results.find((r) => r.status === 409)!;
+    expect(refused.body.error).toMatchObject({
+      messageKey: "access.planUserLimit",
+      limit: 3,
+    });
+    expect(
+      await db("users")
+        .where({ organization_id: orgId })
+        .whereIn("status", ["INVITED", "ACTIVE"])
+        .count(),
+    ).toEqual([{ count: "3" }]);
+  });
+
+  it("lets only one of two concurrent reactivations take the plan's last seat", async () => {
+    await subscribe(db, orgId, await seedPlan(db, { max_users: 3 }));
+    const ids = await Promise.all(
+      ["gone1@alpha.test", "gone2@alpha.test"].map((email) =>
+        seedUser(db, orgId, { email, status: "INACTIVE" }),
+      ),
+    );
+    const results = await Promise.all(
+      ids.map((id) =>
+        request(app())
+          .post(`/api/users/${id}/status`)
+          .set(bearer(admin))
+          .send({ action: "ACTIVATE" }),
+      ),
+    );
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(
+      await db("users")
+        .where({ organization_id: orgId, status: "ACTIVE" })
+        .count(),
+    ).toEqual([{ count: "3" }]);
   });
 });

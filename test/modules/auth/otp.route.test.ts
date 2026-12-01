@@ -91,6 +91,38 @@ describe("POST /api/auth/otp/request", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("answers a known phone the same when the SMS provider fails or is slow (no enumeration)", async () => {
+    const orgId = await seedParent();
+    const other = "+919800000078";
+    await seedUser(db, orgId, {
+      email: null,
+      phone: other,
+      persona: "rider",
+      password: null,
+      roles: [{ role: "parent" }],
+    });
+    const send = vi
+      .spyOn(LogSmsProvider.prototype, "send")
+      .mockRejectedValueOnce(new Error("provider down"))
+      .mockImplementationOnce(
+        () => new Promise((resolve) => setTimeout(resolve, 3000)),
+      );
+    const otpRequest = (phone: string) =>
+      request(app())
+        .post("/api/auth/otp/request")
+        .send({ orgSlug: "alpha", phone });
+
+    const failed = await otpRequest(PHONE);
+    expect(failed.status).toBe(202);
+    expect(failed.body.data.requestId).toEqual(expect.any(String));
+
+    const started = Date.now();
+    const slow = await otpRequest(other);
+    expect(slow.status).toBe(202);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it("allows one code a minute per phone, for known and unknown phones alike", async () => {
     await seedParent();
     for (const phone of [PHONE, "+919800000000"]) {

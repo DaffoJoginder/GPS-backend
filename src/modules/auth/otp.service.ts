@@ -77,7 +77,11 @@ export class OtpService {
       created_at: new Date(),
     });
     if (user) {
-      await this.notifier.sendOtp(body.phone, code, otpTtlSeconds);
+      // Not awaited: an existing parent must not answer slower, or differently
+      // when the SMS provider fails, than an unknown phone.
+      this.notifier.inBackground("otp", () =>
+        this.notifier.sendOtp(body.phone, code, otpTtlSeconds),
+      );
     }
     return {
       requestId,

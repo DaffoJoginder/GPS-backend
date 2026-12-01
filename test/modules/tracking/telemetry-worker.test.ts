@@ -609,3 +609,64 @@ describe("delivery", () => {
     expect(await pending("positions")).toBe(0);
   });
 });
+
+describe("per-stream failure handling", () => {
+  const status = (at: Date) => ({
+    v: 1,
+    imei: IMEI,
+    protocol: "G17",
+    online: true,
+    serverTime: at.toISOString(),
+    reason: "HEARTBEAT",
+  });
+
+  /** Fails one positions batch (Postgres table away), leaving it pending. */
+  async function failPositions(): Promise<void> {
+    const messages = await read(
+      "positions",
+      JSON.stringify(positionEvent(IMEI, ago(5))),
+    );
+    await db.raw("ALTER TABLE positions RENAME TO positions_away");
+    try {
+      await worker.handle("positions", messages);
+    } finally {
+      await db.raw("ALTER TABLE positions_away RENAME TO positions");
+    }
+    expect(await pending("positions")).toBe(1);
+  }
+
+  /** Leaves a status message pending on a consumer that "crashed". */
+  async function strandStatus(): Promise<void> {
+    await redis.xadd(
+      STREAMS.status,
+      "*",
+      "data",
+      JSON.stringify(status(ago(5))),
+    );
+    await group("status", "crashed").readNew(10, 10);
+  }
+
+  it("a failing positions stream doesn't pause reclaiming the other streams", async () => {
+    await failPositions();
+    await strandStatus();
+    await new Promise((r) => setTimeout(r, 5));
+
+    await worker.reclaim();
+
+    expect(await pending("status")).toBe(0);
+    expect(worker.stats.statuses).toBe(1);
+    // The failing stream itself is still backing off.
+    expect(await pending("positions")).toBe(1);
+  });
+
+  it("a healthy batch on another stream doesn't reset the failing stream's backoff", async () => {
+    await failPositions();
+    await deliver("status", status(ago(5)));
+    await new Promise((r) => setTimeout(r, 5));
+
+    await worker.reclaim();
+
+    expect(await pending("positions")).toBe(1);
+    expect(await positions()).toHaveLength(0);
+  });
+});
