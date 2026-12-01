@@ -77,7 +77,8 @@ export class AccessActorResolver implements ActorResolver {
       };
     }
 
-    const orgId = claims.org!;
+    const orgId = claims.org;
+    if (!orgId) throw unauthorized();
     const user = await auth.users.findById(orgId, claims.sub);
     if (!user || user.status !== "ACTIVE" || user.token_version !== claims.tv) {
       throw unauthorized();

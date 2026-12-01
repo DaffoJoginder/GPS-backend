@@ -36,17 +36,22 @@ export class DeliveriesRepository {
   /**
    * Claims up to `limit` due deliveries for `leaseSeconds` (pending and due,
    * or a lease that expired because a worker died mid-send). SKIP LOCKED
-   * lets several workers claim disjoint rows at once.
+   * lets several workers claim disjoint rows at once. A row whose lease
+   * expired after its last allowed attempt is not sent again: it is marked
+   * FAILED first, and only rows still under `max_attempts` are reclaimed.
    */
   async claim(limit: number, leaseSeconds: number): Promise<DeliveryRow[]> {
+    await this.failExhaustedLeases();
+    const t = Tables.NOTIFICATION_DELIVERIES;
     const result = (await this.db.raw(
-      `UPDATE notification_deliveries d
+      `UPDATE ${t} d
           SET status = 'SENDING', attempts = d.attempts + 1,
               locked_until = now() + make_interval(secs => :lease), updated_at = now()
         WHERE d.id IN (
-          SELECT id FROM notification_deliveries
+          SELECT id FROM ${t}
            WHERE (status = 'PENDING' AND next_attempt_at <= now())
-              OR (status = 'SENDING' AND locked_until < now())
+              OR (status = 'SENDING' AND locked_until < now()
+                  AND attempts < max_attempts)
            ORDER BY next_attempt_at
            LIMIT :limit
            FOR UPDATE SKIP LOCKED)
@@ -54,6 +59,23 @@ export class DeliveriesRepository {
       { limit, lease: leaseSeconds },
     )) as { rows: DeliveryRow[] };
     return result.rows;
+  }
+
+  /**
+   * SENDING rows whose lease expired (the worker died mid-send) with no
+   * attempts left → FAILED, as `markFailed` does for a final failed attempt.
+   */
+  async failExhaustedLeases(): Promise<number> {
+    return (await this.db(Tables.NOTIFICATION_DELIVERIES)
+      .where("status", "SENDING")
+      .where("locked_until", "<", this.db.fn.now())
+      .whereRaw("attempts >= max_attempts")
+      .update({
+        status: "FAILED",
+        locked_until: null,
+        last_error: "lease.expired",
+        updated_at: this.db.fn.now(),
+      })) as number;
   }
 
   async markSent(id: string, providerMessageId: string | null): Promise<void> {

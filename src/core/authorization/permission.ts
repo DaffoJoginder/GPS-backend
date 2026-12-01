@@ -201,13 +201,14 @@ export const SYSTEM_ROLE_PERMISSIONS: Record<
     "tracking.live.own",
     "attendance.mark",
     "alert.raise_sos",
-    "passenger.view",
   ],
+  // Crew read their own trip's roster through trip.view.own (field API), not
+  // the passenger directory: passenger.view would expose every rider and
+  // guardian phone in the organisation (migration 053).
   attendant: [
     "staff.view",
     "trip.view.own",
     "attendance.mark",
-    "passenger.view",
     "alert.raise_sos",
   ],
   parent: ["trip.view.own", "tracking.live.own"],

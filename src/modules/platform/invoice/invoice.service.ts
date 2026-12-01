@@ -42,7 +42,9 @@ export class InvoicesService {
   }
 
   private async view(orgId: string, id: string): Promise<InvoiceView> {
-    return toInvoiceView((await this.repos.invoices.view(orgId, id))!);
+    const row = await this.repos.invoices.view(orgId, id);
+    if (!row) throw new HttpError(404, MessageKey.BILLING_INVOICE_NOT_FOUND);
+    return toInvoiceView(row);
   }
 
   async issue(

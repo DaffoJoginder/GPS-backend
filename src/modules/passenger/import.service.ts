@@ -420,7 +420,10 @@ export class ImportService {
       errors,
       completed_at: new Date(),
     });
-    return this.view(orgId, done!);
+    if (!done) {
+      throw new HttpError(404, MessageKey.PASSENGER_IMPORT_JOB_NOT_FOUND);
+    }
+    return this.view(orgId, done);
   }
 
   /** Upserts one row's passenger, guardian and transport (one transaction). */

@@ -88,11 +88,11 @@ export class TrackingRepository {
       .joinRaw(
         `LEFT JOIN LATERAL (
            SELECT t.id AS trip_id, t.route_id, r.code AS route_code, r.name AS route_name,
-             (SELECT count(*)::int FROM trip_stop_events e WHERE e.trip_id = t.id AND e.status <> 'PENDING') AS reached,
-             (SELECT count(*)::int FROM trip_stop_events e WHERE e.trip_id = t.id) AS total,
-             (SELECT st.name FROM trip_stop_events e JOIN stops st ON st.id = e.stop_id
+             (SELECT count(*)::int FROM ${Tables.TRIP_STOP_EVENTS} e WHERE e.trip_id = t.id AND e.status <> 'PENDING') AS reached,
+             (SELECT count(*)::int FROM ${Tables.TRIP_STOP_EVENTS} e WHERE e.trip_id = t.id) AS total,
+             (SELECT st.name FROM ${Tables.TRIP_STOP_EVENTS} e JOIN ${Tables.STOPS} st ON st.id = e.stop_id
                WHERE e.trip_id = t.id AND e.status IN ('PENDING', 'ARRIVED') ORDER BY e.sequence LIMIT 1) AS next_stop_name
-           FROM trips t JOIN routes r ON r.id = t.route_id
+           FROM ${Tables.TRIPS} t JOIN ${Tables.ROUTES} r ON r.id = t.route_id
            WHERE t.vehicle_id = v.id AND t.organization_id = v.organization_id AND t.status = 'IN_PROGRESS'
            ORDER BY t.started_at DESC NULLS LAST LIMIT 1) AS trip ON true`,
       )
@@ -146,18 +146,18 @@ export class TrackingRepository {
     today: string,
   ): Promise<string[]> {
     const result = (await this.db.raw(
-      `SELECT t.vehicle_id AS id FROM trips t
-         JOIN staff_profiles sp ON sp.organization_id = t.organization_id
+      `SELECT t.vehicle_id AS id FROM ${Tables.TRIPS} t
+         JOIN ${Tables.STAFF_PROFILES} sp ON sp.organization_id = t.organization_id
            AND sp.id IN (t.driver_staff_id, t.attendant_staff_id)
         WHERE t.organization_id = :orgId AND t.status = 'IN_PROGRESS'
           AND t.vehicle_id IS NOT NULL AND sp.user_id = :userId
        UNION
-       SELECT vs.vehicle_id FROM vehicle_staff vs
-         JOIN staff_profiles sp ON sp.id = vs.staff_id AND sp.organization_id = vs.organization_id
+       SELECT vs.vehicle_id FROM ${Tables.VEHICLE_STAFF} vs
+         JOIN ${Tables.STAFF_PROFILES} sp ON sp.id = vs.staff_id AND sp.organization_id = vs.organization_id
         WHERE vs.organization_id = :orgId AND sp.user_id = :userId AND sp.status = 'ACTIVE'
           AND vs.valid_from <= CAST(:today AS date) AND (vs.valid_to IS NULL OR vs.valid_to >= CAST(:today AS date))
        UNION
-       SELECT t.vehicle_id FROM trips t
+       SELECT t.vehicle_id FROM ${Tables.TRIPS} t
         WHERE t.organization_id = :orgId AND t.status = 'IN_PROGRESS' AND t.vehicle_id IS NOT NULL
           AND t.route_id IN (${GUARDIAN_ROUTES})`,
       { orgId, userId, today },
@@ -173,9 +173,9 @@ export class TrackingRepository {
     today: string,
   ): Promise<boolean> {
     const result = (await this.db.raw(
-      `SELECT 1 FROM trips t
+      `SELECT 1 FROM ${Tables.TRIPS} t
         WHERE t.organization_id = :orgId AND t.route_id = :routeId AND t.status = 'IN_PROGRESS'
-          AND (EXISTS (SELECT 1 FROM staff_profiles sp
+          AND (EXISTS (SELECT 1 FROM ${Tables.STAFF_PROFILES} sp
                         WHERE sp.organization_id = t.organization_id
                           AND sp.id IN (t.driver_staff_id, t.attendant_staff_id)
                           AND sp.user_id = :userId)
@@ -329,8 +329,8 @@ export class TrackingRepository {
 /** Routes a guardian's active riders use today (pick-up or drop leg). Needs :orgId, :userId, :today. */
 const GUARDIAN_ROUTES = `
   SELECT unnest(ARRAY[pt.pickup_route_id, pt.drop_route_id])
-    FROM passenger_transport pt
-    JOIN passenger_guardians pg ON pg.passenger_id = pt.passenger_id AND pg.organization_id = pt.organization_id
-    JOIN passengers p ON p.id = pt.passenger_id AND p.status = 'ACTIVE'
+    FROM ${Tables.PASSENGER_TRANSPORT} pt
+    JOIN ${Tables.PASSENGER_GUARDIANS} pg ON pg.passenger_id = pt.passenger_id AND pg.organization_id = pt.organization_id
+    JOIN ${Tables.PASSENGERS} p ON p.id = pt.passenger_id AND p.status = 'ACTIVE'
    WHERE pt.organization_id = :orgId AND pg.user_id = :userId
      AND pt.valid_from <= CAST(:today AS date) AND (pt.valid_to IS NULL OR pt.valid_to >= CAST(:today AS date))`;

@@ -1,4 +1,5 @@
 import { getConfig } from "../../config.js";
+import { getLogger } from "../../core/logger/index.js";
 import type { MailProvider } from "../../core/mail/index.js";
 import type { SmsProvider } from "../../core/sms/index.js";
 import type { Identifier } from "./identifier.js";
@@ -12,6 +13,30 @@ export class AuthNotifier {
     private readonly sms: SmsProvider,
     private readonly mail: MailProvider,
   ) {}
+
+  /**
+   * Starts a send without waiting for it, for the flows that must answer the
+   * same whether or not the account exists (OTP request, forgot password): the
+   * response time and status never depend on the provider, and a provider
+   * failure is logged instead of reaching the caller. Only the error's name
+   * is logged at warn; the error itself (it may hold the recipient) at debug.
+   */
+  inBackground(kind: string, send: () => Promise<void>): void {
+    let pending: Promise<void>;
+    try {
+      pending = send();
+    } catch (err) {
+      pending = Promise.reject(err);
+    }
+    pending.catch((err: unknown) => {
+      const logger = getLogger();
+      logger.warn(
+        { kind, error: err instanceof Error ? err.name : typeof err },
+        "auth message delivery failed",
+      );
+      logger.debug({ kind, err }, "auth message delivery failure detail");
+    });
+  }
 
   private link(path: string, token: string): string {
     return `${getConfig().appBaseUrl}${path}?token=${encodeURIComponent(token)}`;

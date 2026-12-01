@@ -8,7 +8,10 @@ import type { TransactionRunner } from "../../../core/repository/index.js";
 import { MessageKey } from "../../../i18n/message-keys.js";
 import { orgAllowsLogin } from "../../auth/index.js";
 import type { PlatformRepos } from "../platform.repos.js";
-import type { DeviceDirectory } from "./device-directory.js";
+import {
+  withDirectoryChanges,
+  type DeviceDirectory,
+} from "./device-directory.js";
 import {
   DEFAULT_MODEL,
   DEVICE_PROTOCOLS,
@@ -164,27 +167,34 @@ export class DevicesService {
     if (found.length !== body.deviceIds.length) {
       throw new HttpError(404, MessageKey.PLATFORM_DEVICE_NOT_FOUND);
     }
-    const moved = await this.transaction(async (repos) => {
-      const rows = await repos.devices.allocate(body.deviceIds, org.id);
-      if (rows.length !== body.deviceIds.length) {
-        const ok = new Set(rows.map((r) => r.id));
-        throw new HttpError(409, MessageKey.PLATFORM_DEVICE_NOT_IN_STOCK, {
-          deviceIds: body.deviceIds.filter((id) => !ok.has(id)),
-        });
-      }
-      await this.directory.markKnown(rows.map((r) => r.imei));
-      for (const row of rows) {
-        await repos.auth.audit.record({
-          orgId: org.id,
-          actor: { type: "PLATFORM_USER", id: actorId },
-          action: "DEVICE_ALLOCATED",
-          entityType: "device",
-          entityId: row.id,
-          data: { imei: row.imei },
-        });
-      }
-      return rows;
-    });
+    const moved = await withDirectoryChanges(this.directory, (stage) =>
+      this.transaction(async (repos) => {
+        const rows = await repos.devices.allocate(body.deviceIds, org.id);
+        if (rows.length !== body.deviceIds.length) {
+          const ok = new Set(rows.map((r) => r.id));
+          throw new HttpError(409, MessageKey.PLATFORM_DEVICE_NOT_IN_STOCK, {
+            deviceIds: body.deviceIds.filter((id) => !ok.has(id)),
+          });
+        }
+        for (const row of rows) {
+          await repos.auth.audit.record({
+            orgId: org.id,
+            actor: { type: "PLATFORM_USER", id: actorId },
+            action: "DEVICE_ALLOCATED",
+            entityType: "device",
+            entityId: row.id,
+            data: { imei: row.imei },
+          });
+        }
+        const imeis = rows.map((r) => r.imei);
+        await stage(
+          imeis,
+          () => this.directory.markKnown(imeis),
+          () => this.directory.forget(imeis),
+        );
+        return rows;
+      }),
+    );
     return this.views(moved);
   }
 
@@ -195,22 +205,28 @@ export class DevicesService {
     if (device.status === "INSTALLED") {
       throw new HttpError(409, MessageKey.PLATFORM_DEVICE_INSTALLED);
     }
-    const returned = await this.transaction(async (repos) => {
-      const row = await repos.devices.returnToStock(device.id);
-      if (!row) {
-        throw new HttpError(409, MessageKey.PLATFORM_DEVICE_NOT_ALLOCATED);
-      }
-      await this.directory.forget([row.imei]);
-      await repos.auth.audit.record({
-        orgId: device.organization_id,
-        actor: { type: "PLATFORM_USER", id: actorId },
-        action: "DEVICE_RETURNED",
-        entityType: "device",
-        entityId: row.id,
-        data: { imei: row.imei },
-      });
-      return row;
-    });
+    const returned = await withDirectoryChanges(this.directory, (stage) =>
+      this.transaction(async (repos) => {
+        const row = await repos.devices.returnToStock(device.id);
+        if (!row) {
+          throw new HttpError(409, MessageKey.PLATFORM_DEVICE_NOT_ALLOCATED);
+        }
+        await repos.auth.audit.record({
+          orgId: device.organization_id,
+          actor: { type: "PLATFORM_USER", id: actorId },
+          action: "DEVICE_RETURNED",
+          entityType: "device",
+          entityId: row.id,
+          data: { imei: row.imei },
+        });
+        await stage(
+          [row.imei],
+          () => this.directory.forget([row.imei]),
+          () => this.directory.markKnown([row.imei]),
+        );
+        return row;
+      }),
+    );
     return toDeviceView(returned);
   }
 }

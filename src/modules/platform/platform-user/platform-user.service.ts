@@ -140,7 +140,8 @@ export class PlatformUsersService {
         : {}),
       updated_at: new Date(),
     });
-    return toPlatformUserView(updated!);
+    if (!updated) throw new HttpError(404, MessageKey.PLATFORM_USER_NOT_FOUND);
+    return toPlatformUserView(updated);
   }
 
   /** Deactivation bumps token_version and ends every platform session of the user. */

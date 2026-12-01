@@ -72,7 +72,7 @@ export class RuleService {
         created_at: new Date(),
         updated_at: new Date(),
       });
-      return toRuleView((await this.repos.rules.withSiteName(orgId, row.id))!);
+      return await this.view(orgId, row.id);
     } catch (error) {
       if (isUniqueViolation(error)) {
         throw new HttpError(409, MessageKey.ALERT_RULE_DUPLICATE);
@@ -107,7 +107,14 @@ export class RuleService {
       updated_by: actor.userId,
       updated_at: new Date(),
     });
-    return toRuleView((await this.repos.rules.withSiteName(orgId, id))!);
+    return this.view(orgId, id);
+  }
+
+  /** Re-reads a rule with its site name; 404 if it was deleted concurrently. */
+  private async view(orgId: string, id: string): Promise<AlertRuleView> {
+    const row = await this.repos.rules.withSiteName(orgId, id);
+    if (!row) throw new HttpError(404, MessageKey.ALERT_RULE_NOT_FOUND);
+    return toRuleView(row);
   }
 
   async remove(actor: Actor, id: string): Promise<void> {

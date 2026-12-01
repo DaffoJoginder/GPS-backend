@@ -77,7 +77,11 @@ export class OtpService {
       created_at: new Date(),
     });
     if (user) {
-      await this.notifier.sendOtp(body.phone, code, otpTtlSeconds);
+      // Not awaited: an existing parent must not answer slower, or differently
+      // when the SMS provider fails, than an unknown phone.
+      this.notifier.inBackground("otp", () =>
+        this.notifier.sendOtp(body.phone, code, otpTtlSeconds),
+      );
     }
     return {
       requestId,
@@ -120,11 +124,15 @@ export class OtpService {
       throw new HttpError(400, MessageKey.AUTH_OTP_EXPIRED);
     }
 
-    const org = await this.repos.orgs.findById(otp.organization_id!);
-    const user = await this.repos.users.findById(
-      otp.organization_id!,
-      otp.user_id!,
-    );
+    // A code is only issued for a known user, so both ids are set here;
+    // a row without them is treated like an account that can't sign in.
+    const orgId = otp.organization_id;
+    const userId = otp.user_id;
+    const org = orgId ? await this.repos.orgs.findById(orgId) : undefined;
+    const user =
+      orgId && userId
+        ? await this.repos.users.findById(orgId, userId)
+        : undefined;
     if (!user || user.status !== "ACTIVE") {
       throw new HttpError(403, MessageKey.AUTH_ACCOUNT_INACTIVE);
     }

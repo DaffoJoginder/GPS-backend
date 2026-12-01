@@ -57,7 +57,7 @@ export class LoginService {
       user && user.persona !== "rider" && user.status !== "INVITED"
         ? user.password_hash
         : null;
-    if (!passwordHash) {
+    if (!org || !user || !passwordHash) {
       await burnPasswordCheck(body.password);
       return this.fail(bucket);
     }
@@ -65,40 +65,40 @@ export class LoginService {
       // Only failures against a real account are recorded (an unknown
       // identifier names nobody, and storing it would keep typos/PII).
       await this.repos.audit.record({
-        orgId: org!.id,
-        actor: { type: "USER", id: user!.id },
+        orgId: org.id,
+        actor: { type: "USER", id: user.id },
         action: "AUTH_LOGIN_FAILED",
         entityType: "user",
-        entityId: user!.id,
+        entityId: user.id,
         data: { method: "password" },
       });
       return this.fail(bucket);
     }
 
     await this.limiter.reset(bucket);
-    if (user!.status !== "ACTIVE") {
+    if (user.status !== "ACTIVE") {
       throw new HttpError(403, MessageKey.AUTH_ACCOUNT_INACTIVE);
     }
     if (!orgAllowsLogin(org)) {
       throw new HttpError(403, MessageKey.AUTH_ORG_SUSPENDED);
     }
-    await this.repos.users.touchLastLogin(org!.id, user!.id);
+    await this.repos.users.touchLastLogin(org.id, user.id);
     await this.repos.audit.record({
-      orgId: org!.id,
-      actor: { type: "USER", id: user!.id },
+      orgId: org.id,
+      actor: { type: "USER", id: user.id },
       action: "AUTH_LOGIN",
       entityType: "user",
-      entityId: user!.id,
+      entityId: user.id,
       data: { method: "password" },
     });
     return this.sessions.issue(
       {
-        userId: user!.id,
+        userId: user.id,
         audience: "tenant",
-        orgId: org!.id,
-        tokenVersion: user!.token_version,
+        orgId: org.id,
+        tokenVersion: user.token_version,
         isParent: false,
-        persona: user!.persona,
+        persona: user.persona,
       },
       client,
     );

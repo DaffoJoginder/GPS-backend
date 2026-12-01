@@ -64,7 +64,11 @@ export class PasswordService {
       consumed_at: null,
       created_at: new Date(),
     });
-    await this.notifier.sendPasswordReset(to, token);
+    // Not awaited: a known account must not answer slower, or differently
+    // when the provider fails, than an unknown one.
+    this.notifier.inBackground("password-reset", () =>
+      this.notifier.sendPasswordReset(to, token),
+    );
   }
 
   /** Always 202 for a well-formed request: whether an account exists is never revealed. */
@@ -113,8 +117,11 @@ export class PasswordService {
       if (reset.audience === "platform") {
         await repos.platformUsers.setPassword(reset.user_id, passwordHash);
       } else {
+        // A tenant reset always names its organisation; one that doesn't
+        // can't be applied, so the token is refused like an unknown one.
+        if (!reset.organization_id) return false;
         await repos.users.setPassword(
-          reset.organization_id!,
+          reset.organization_id,
           reset.user_id,
           passwordHash,
         );
@@ -135,7 +142,9 @@ export class PasswordService {
   /**
    * Sets the invited user's password, activates them and signs them in. The
    * token names either a tenant user or a platform user (Phase 2 invites
-   * platform staff the same way); the session's audience follows.
+   * platform staff the same way); the session's audience follows. Accepting
+   * is the invitee's first sign-in, so it records AUTH_LOGIN (method
+   * "invite") in the transaction that activates them.
    */
   async acceptInvite(
     body: TokenPasswordBody,
@@ -151,11 +160,25 @@ export class PasswordService {
     if (!orgAllowsLogin(org)) {
       throw new HttpError(403, MessageKey.AUTH_ORG_SUSPENDED);
     }
-    const user = await this.repos.users.acceptInvite(
-      invited.organization_id,
-      tokenHash,
-      await hashPassword(body.password),
-    );
+    const passwordHash = await hashPassword(body.password);
+    const user = await this.transaction(async (repos) => {
+      const accepted = await repos.users.acceptInvite(
+        invited.organization_id,
+        tokenHash,
+        passwordHash,
+      );
+      if (accepted) {
+        await repos.audit.record({
+          orgId: accepted.organization_id,
+          actor: { type: "USER", id: accepted.id },
+          action: "AUTH_LOGIN",
+          entityType: "user",
+          entityId: accepted.id,
+          data: { method: "invite" },
+        });
+      }
+      return accepted;
+    });
     if (!user) {
       throw new HttpError(400, MessageKey.AUTH_INVITE_INVALID);
     }
@@ -179,11 +202,25 @@ export class PasswordService {
   ): Promise<IssuedSession> {
     const invited =
       await this.repos.platformUsers.findInvitedByTokenHash(tokenHash);
-    const user = invited
-      ? await this.repos.platformUsers.acceptInvite(
-          tokenHash,
-          await hashPassword(password),
-        )
+    const passwordHash = invited ? await hashPassword(password) : null;
+    const user = passwordHash
+      ? await this.transaction(async (repos) => {
+          const accepted = await repos.platformUsers.acceptInvite(
+            tokenHash,
+            passwordHash,
+          );
+          if (accepted) {
+            await repos.audit.record({
+              orgId: null,
+              actor: { type: "PLATFORM_USER", id: accepted.id },
+              action: "AUTH_LOGIN",
+              entityType: "user",
+              entityId: accepted.id,
+              data: { method: "invite", audience: "platform" },
+            });
+          }
+          return accepted;
+        })
       : undefined;
     if (!user) {
       throw new HttpError(400, MessageKey.AUTH_INVITE_INVALID);
