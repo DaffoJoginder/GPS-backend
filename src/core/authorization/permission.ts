@@ -79,6 +79,8 @@ export const PLATFORM_PERMISSIONS = [
   "platform.user.manage",
   "platform.dashboard.view",
   "platform.support.impersonate",
+  /** The cross-organisation audit log: Super Admin only. */
+  "platform.audit.view",
 ] as const;
 
 export type PlatformPermission = (typeof PLATFORM_PERMISSIONS)[number];

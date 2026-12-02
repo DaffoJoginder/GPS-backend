@@ -23,6 +23,8 @@ export interface MeView {
     industry: string;
     enabledModules: string[];
     timezone: string;
+    /** Uploaded logo (GET /api/files/:id/content; any signed-in user of the org may read it). */
+    logoFileId: string | null;
   } | null;
   scope: Actor["scope"];
   siteIds: string[];
@@ -77,6 +79,7 @@ export class ProfileService {
         // so the frontend can hide what's switched off.
         enabledModules: effectiveModules(org.industry, org.enabled_modules),
         timezone: org.timezone,
+        logoFileId: org.logo_file_id ?? null,
       },
       ...access,
     };

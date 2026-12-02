@@ -369,12 +369,12 @@ describe("push tokens", () => {
       "/api/notifications/push-tokens",
     ).send({
       token,
-      platform: "ANDROID",
+      platform: "android",
     });
     expect(add.status).toBe(204);
     await call("post", "driver", "/api/notifications/push-tokens").send({
       token,
-      platform: "ANDROID",
+      platform: "android",
     });
     expect(
       await db("user_push_tokens").where({ user_id: users.driver }),
@@ -382,7 +382,7 @@ describe("push tokens", () => {
     // Another user registering the same device token takes it over.
     await call("post", "admin", "/api/notifications/push-tokens").send({
       token,
-      platform: "ANDROID",
+      platform: "android",
     });
     expect(await db("user_push_tokens")).toMatchObject([
       { user_id: users.admin },
@@ -400,7 +400,7 @@ describe("push tokens", () => {
       (
         await call("post", "driver", "/api/notifications/push-tokens").send({
           token: "x",
-          platform: "ANDROID",
+          platform: "android",
         })
       ).status,
     ).toBe(400);
@@ -488,7 +488,7 @@ describe("delivery worker", () => {
       push: {
         async send(m) {
           pushes.push(m);
-          return { invalidTokens: ["stale-token-0000"] };
+          return { accepted: 1, invalidTokens: ["stale-token-0000"] };
         },
       },
       logger: pino({ level: "silent" }),
@@ -544,13 +544,13 @@ describe("delivery worker", () => {
         organization_id: orgId,
         user_id: users.admin,
         token: "good-token-0000",
-        platform: "ANDROID",
+        platform: "android",
       },
       {
         organization_id: orgId,
         user_id: users.admin,
         token: "stale-token-0000",
-        platform: "ANDROID",
+        platform: "android",
       },
     ]);
     const { w, mails, pushes } = worker(async () => ({ messageId: null }));
@@ -563,7 +563,7 @@ describe("delivery worker", () => {
     ]);
     expect(mails[0]).toMatchObject({ to: "admin@alpha.test" });
     expect(mails[0].subject.length).toBeGreaterThan(0);
-    expect(pushes[0].tokens.sort()).toEqual([
+    expect(pushes[0].targets.map((t) => t.token).sort()).toEqual([
       "good-token-0000",
       "stale-token-0000",
     ]);
@@ -620,7 +620,7 @@ describe("delivery outbox claim", () => {
       mail: { async send() {} },
       push: {
         async send() {
-          return { invalidTokens: [] };
+          return { accepted: 0, invalidTokens: [] };
         },
       },
       logger: pino({ level: "silent" }),
@@ -734,5 +734,86 @@ describe("/api/notification-templates", () => {
     );
     expect((await call("delete", "admin", path)).status).toBe(204);
     expect((await call("delete", "admin", path)).status).toBe(404);
+  });
+
+  it("stores a 19-digit DLT template id on SMS templates only and sends it with the SMS", async () => {
+    const path = "/api/notification-templates/ALERT_CRITICAL/SMS/en";
+    const list = await call("get", "admin", "/api/notification-templates");
+    for (const item of list.body.data) {
+      expect(Object.keys(item).sort()).toEqual([
+        "body",
+        "channel",
+        "custom",
+        "dltTemplateId",
+        "eventCode",
+        "language",
+        "subject",
+        "variables",
+      ]);
+      expect(item.dltTemplateId).toBeNull();
+    }
+    const dlt = "1207161234567890123";
+    const put = await call("put", "admin", path).send({
+      body: "{{type}} on {{vehicle}}",
+      dltTemplateId: dlt,
+    });
+    expect(put.status).toBe(200);
+    expect(put.body.data).toMatchObject({ custom: true, dltTemplateId: dlt });
+    // Omitted: the id stays; null clears it.
+    const kept = await call("put", "admin", path).send({ body: "{{type}}" });
+    expect(kept.body.data.dltTemplateId).toBe(dlt);
+    for (const bad of ["123", "12071612345678901234", "120716123456789012a"]) {
+      expect(
+        (
+          await call("put", "admin", path).send({
+            body: "x",
+            dltTemplateId: bad,
+          })
+        ).status,
+      ).toBe(400);
+    }
+    const email = await call(
+      "put",
+      "admin",
+      "/api/notification-templates/ALERT_CRITICAL/EMAIL/en",
+    ).send({ subject: "s", body: "b", dltTemplateId: dlt });
+    expect(email.status).toBe(400);
+    expect(email.body.error).toMatchObject({
+      messageKey: "notification.templateInvalid",
+      field: "dltTemplateId",
+    });
+    expect(
+      (
+        await call(
+          "put",
+          "admin",
+          "/api/notification-templates/ALERT_CRITICAL/EMAIL/en",
+        ).send({ subject: "s", body: "b", dltTemplateId: null })
+      ).status,
+    ).toBe(200);
+
+    const options: unknown[] = [];
+    await seedDelivery(users.admin, "SMS");
+    await createDeliveryWorker({
+      db,
+      sms: {
+        async send(_phone, _text, opts) {
+          options.push(opts);
+          return { messageId: "m-dlt" };
+        },
+      },
+      mail: { async send() {} },
+      push: { send: async () => ({ accepted: 0, invalidTokens: [] }) },
+      logger: pino({ level: "silent" }),
+      intervalMs: 1000,
+      batchSize: 10,
+    }).runOnce();
+    expect(options).toEqual([{ dltTemplateId: dlt }]);
+
+    const cleared = await call("put", "admin", path).send({
+      body: "{{type}}",
+      dltTemplateId: null,
+    });
+    expect(cleared.body.data.dltTemplateId).toBeNull();
   });
 });

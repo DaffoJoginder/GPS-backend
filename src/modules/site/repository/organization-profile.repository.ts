@@ -9,6 +9,7 @@ const COLUMNS = [
   "industry",
   "timezone",
   "logo_url",
+  "logo_file_id",
   "contact_email",
   "contact_phone",
   "default_settings",

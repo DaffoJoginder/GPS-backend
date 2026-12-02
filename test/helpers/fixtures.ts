@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
 import type { Express } from "express";
 import type { Knex } from "knex";
 import request from "supertest";
@@ -5,6 +7,7 @@ import { vi } from "vitest";
 import { PLATFORM_PERMISSIONS } from "../../src/core/authorization/index.js";
 import { hashPassword } from "../../src/core/crypto/index.js";
 import { LogSmsProvider } from "../../src/core/sms/index.js";
+import type { FileStorage } from "../../src/core/storage/index.js";
 
 export const PASSWORD = "Passw0rd!";
 
@@ -401,6 +404,36 @@ export async function seedPassenger(
       external_id: externalId,
       first_name: `Rider ${externalId}`,
       ...fields,
+    })
+    .returning("id");
+  return row.id as string;
+}
+
+/** A tiny PNG (magic bytes + filler) as uploads store it. */
+export const TEST_PNG = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.alloc(64, 7),
+]);
+
+/** An uploaded file row; with `storage`, its bytes are written too. */
+export async function seedFile(
+  db: Knex,
+  orgId: string,
+  purpose: "ORG_LOGO" | "PASSENGER_PHOTO" | "STAFF_PHOTO",
+  storage?: FileStorage,
+  bytes: Buffer = TEST_PNG,
+): Promise<string> {
+  const key = `files/${orgId}/${randomUUID()}`;
+  if (storage) await storage.write(key, Readable.from([bytes]));
+  const [row] = await db("files")
+    .insert({
+      organization_id: orgId,
+      purpose,
+      original_name: "photo.png",
+      mime: "image/png",
+      size_bytes: bytes.length,
+      sha256: "0".repeat(64),
+      storage_key: key,
     })
     .returning("id");
   return row.id as string;

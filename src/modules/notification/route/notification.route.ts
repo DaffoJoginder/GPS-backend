@@ -26,7 +26,11 @@ import { TemplateService } from "../template.service.js";
 export function createNotificationRouter(
   db: Knex,
   guards: AuthGuards,
-  deps: { smsWebhookSecret: string | null },
+  deps: {
+    smsWebhookSecret: string | null;
+    /** Web Push public key, or null when web push is not configured. */
+    vapidPublicKey: string | null;
+  },
 ): Router {
   const repos = createNotificationRepos(db);
   const controller = createNotificationController({
@@ -34,6 +38,12 @@ export function createNotificationRouter(
     preferences: new PreferenceService(repos),
     templates: new TemplateService(repos),
     webhook: new SmsWebhookService(repos, deps.smsWebhookSecret),
+    pushConfig: {
+      webPush: {
+        enabled: deps.vapidPublicKey !== null,
+        vapidPublicKey: deps.vapidPublicKey,
+      },
+    },
   });
   const invalid = MessageKey.NOTIFICATION_INVALID_REQUEST;
   const signedIn = guards.requireAuth("tenant");
@@ -49,6 +59,7 @@ export function createNotificationRouter(
     validateBody(preferencesSchema, invalid),
     controller.putPreferences,
   );
+  router.get("/notifications/push-config", signedIn, controller.getPushConfig);
   router.post(
     "/notifications/push-tokens",
     signedIn,

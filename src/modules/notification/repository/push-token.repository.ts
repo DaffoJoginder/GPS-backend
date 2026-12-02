@@ -1,5 +1,6 @@
 import type { Knex } from "knex";
 import { Tables } from "../../../core/db/index.js";
+import type { PushTarget } from "../../../core/push/index.js";
 import type { PushPlatform } from "../notification.model.js";
 
 const MAX_TOKENS_PER_USER = 10;
@@ -17,15 +18,27 @@ export class PushTokensRepository {
     userId: string,
     token: string,
     platform: PushPlatform,
+    keys: { p256dh: string; auth: string } | null = null,
   ): Promise<void> {
+    const p256dh = keys?.p256dh ?? null;
+    const auth = keys?.auth ?? null;
     await this.db.transaction(async (trx) => {
       await trx(Tables.USER_PUSH_TOKENS)
-        .insert({ organization_id: orgId, user_id: userId, token, platform })
+        .insert({
+          organization_id: orgId,
+          user_id: userId,
+          token,
+          platform,
+          p256dh,
+          auth,
+        })
         .onConflict("token")
         .merge({
           organization_id: orgId,
           user_id: userId,
           platform,
+          p256dh,
+          auth,
           last_seen_at: trx.fn.now(),
         });
       await trx(Tables.USER_PUSH_TOKENS)
@@ -49,11 +62,21 @@ export class PushTokensRepository {
       .del();
   }
 
-  async tokensOf(orgId: string, userId: string): Promise<string[]> {
+  /** The user's registrations, as the push provider addresses them. */
+  async targetsOf(orgId: string, userId: string): Promise<PushTarget[]> {
     const rows = (await this.db(Tables.USER_PUSH_TOKENS)
       .where({ organization_id: orgId, user_id: userId })
-      .select("token")) as { token: string }[];
-    return rows.map((r) => r.token);
+      .select("token", "platform", "p256dh", "auth")) as {
+      token: string;
+      platform: PushPlatform;
+      p256dh: string | null;
+      auth: string | null;
+    }[];
+    return rows.map((r) => ({
+      token: r.token,
+      platform: r.platform,
+      keys: r.p256dh && r.auth ? { p256dh: r.p256dh, auth: r.auth } : null,
+    }));
   }
 
   /** Which of these users have at least one token. */

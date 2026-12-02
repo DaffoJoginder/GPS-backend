@@ -154,6 +154,7 @@ describe("/api/organization", () => {
       industry: "SCHOOL",
       timezone: "Asia/Kolkata",
       logoUrl: null,
+      logoFileId: null,
       contactEmail: "office@alpha.test",
       contactPhone: null,
       defaultSettings: {

@@ -110,6 +110,7 @@ export const updateOrganizationSchema = z.object({
     .max(2048)
     .nullable()
     .optional(),
+  logoFileId: z.uuid().nullable().optional(),
   contactEmail: email.nullable().optional(),
   contactPhone: phone.nullable().optional(),
   defaultSettings: z

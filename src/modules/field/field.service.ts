@@ -1,5 +1,11 @@
 import { getActorOrgId, type Actor } from "../../core/authorization/index.js";
 import { HttpError } from "../../core/http/index.js";
+import type { Readable } from "node:stream";
+import type {
+  FileReferences,
+  FileStorage,
+  StoredFileRow,
+} from "../../core/storage/index.js";
 import { MessageKey } from "../../i18n/message-keys.js";
 import type { TripRosterReader } from "../passenger/index.js";
 import { dateInZone } from "../transport/index.js";
@@ -23,6 +29,7 @@ export class FieldService {
   constructor(
     private readonly repo: FieldRepository,
     private readonly rosters: TripRosterReader,
+    private readonly photos: { files: FileReferences; storage: FileStorage },
     private readonly now: () => Date = () => new Date(),
   ) {}
 
@@ -43,13 +50,45 @@ export class FieldService {
     return { date, trips: rows.map(toFieldTripView) };
   }
 
-  async trip(actor: Actor, tripId: string): Promise<FieldTripDetail> {
+  /** A trip the caller crews: 404 when it doesn't exist, 403 when they aren't its crew. */
+  private async crewTrip(actor: Actor, tripId: string) {
     const orgId = getActorOrgId(actor);
     const row = await this.repo.trip(orgId, actor.userId, tripId);
     if (!row) throw new HttpError(404, MessageKey.TRANSPORT_TRIP_NOT_FOUND);
     if (!row.crew_role) {
       throw new HttpError(403, MessageKey.FIELD_NOT_CREW);
     }
+    return { orgId, row };
+  }
+
+  /**
+   * A rider's photo for the crew roster: only crew of the trip, only riders
+   * on its roster (else 404), without `passenger.view`.
+   */
+  async rosterPhoto(
+    actor: Actor,
+    tripId: string,
+    passengerId: string,
+  ): Promise<{ file: StoredFileRow; stream: Readable }> {
+    const { orgId } = await this.crewTrip(actor, tripId);
+    const fileId = await this.rosters.rosterPhotoFileId(
+      actor,
+      tripId,
+      passengerId,
+    );
+    const file = fileId
+      ? await this.photos.files.findById(orgId, fileId)
+      : undefined;
+    if (!file || file.purpose !== "PASSENGER_PHOTO") {
+      throw new HttpError(404, MessageKey.FILE_NOT_FOUND);
+    }
+    const stream = await this.photos.storage.open(file.storage_key);
+    if (!stream) throw new HttpError(404, MessageKey.FILE_NOT_FOUND);
+    return { file, stream };
+  }
+
+  async trip(actor: Actor, tripId: string): Promise<FieldTripDetail> {
+    const { orgId, row } = await this.crewTrip(actor, tripId);
     const holds = (code: string) => actor.permissions.has(code);
     const running = row.status === "IN_PROGRESS";
     const markable = holds("attendance.mark");

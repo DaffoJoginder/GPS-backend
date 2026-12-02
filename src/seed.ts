@@ -229,6 +229,7 @@ try {
         contact_email: orgAdminEmail,
         contact_phone: null,
         logo_url: null,
+        logo_file_id: null,
         sms_credits_remaining: 0,
         default_settings: null,
         created_at: new Date(),
@@ -521,6 +522,7 @@ try {
         first_name: demo.firstName,
         last_name: demo.lastName,
         photo_url: null,
+        photo_file_id: null,
         profile: { grade: demo.grade },
         status: "ACTIVE",
         created_at: new Date(),
@@ -610,6 +612,7 @@ try {
           joining_date: null,
           emergency_contact_name: null,
           emergency_contact_phone: null,
+          photo_file_id: null,
           created_at: new Date(),
           updated_at: new Date(),
         });

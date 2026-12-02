@@ -49,6 +49,7 @@ export interface OrganizationProfileRow {
   industry: string;
   timezone: string;
   logo_url: string | null;
+  logo_file_id: string | null;
   contact_email: string | null;
   contact_phone: string | null;
   default_settings: Partial<EffectiveSettings> | null;
@@ -107,6 +108,8 @@ export interface OrganizationProfile {
   industry: string;
   timezone: string;
   logoUrl: string | null;
+  /** Uploaded logo (files, purpose ORG_LOGO); bytes at GET /api/files/:id/content. */
+  logoFileId: string | null;
   contactEmail: string | null;
   contactPhone: string | null;
   defaultSettings: EffectiveSettings;

@@ -15,7 +15,7 @@ import { Notifier } from "./notifier.js";
 export { createNotificationRouter } from "./route/index.js";
 export { Notifier, notificationEvents } from "./notifier.js";
 export type { NotifyInput, NotifyResult } from "./notifier.js";
-export { DeliveryWorker, backoffSeconds } from "./delivery-worker.js";
+export { DeliveryWorker, backoffSeconds, pushUrl } from "./delivery-worker.js";
 export { signWebhook } from "./sms-webhook.service.js";
 export {
   alertEventCode,

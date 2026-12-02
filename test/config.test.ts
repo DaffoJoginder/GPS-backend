@@ -21,7 +21,8 @@ describe("loadConfig", () => {
       appBaseUrl: "http://localhost:3000",
       smsProvider: "log",
       mailProvider: "log",
-      pushProvider: "log",
+      pushProvider: "auto",
+      push: { vapid: null, fcm: null },
       smsWebhookSecret: null,
       alerts: { sweepIntervalSeconds: 30, offlineMaxAgeHours: 24 },
       notifications: {
@@ -217,5 +218,69 @@ describe("loadConfig", () => {
     expect(() =>
       loadConfig({ ...base, POSITIONS_RETENTION_MONTHS: "-1" }),
     ).toThrow("Invalid POSITIONS_RETENTION_MONTHS");
+  });
+
+  it("reads Web Push (VAPID) keys together and never echoes them in errors", () => {
+    const vapid = {
+      VAPID_PUBLIC_KEY: "BPub_key-1",
+      VAPID_PRIVATE_KEY: "secret_Priv-1",
+      VAPID_SUBJECT: "mailto:ops@example.test",
+    };
+    expect(loadConfig({ ...base, ...vapid }).push.vapid).toEqual({
+      publicKey: "BPub_key-1",
+      privateKey: "secret_Priv-1",
+      subject: "mailto:ops@example.test",
+    });
+    expect(() =>
+      loadConfig({ ...base, VAPID_PUBLIC_KEY: "BPub_key-1" }),
+    ).toThrow("must be set together");
+    expect(() =>
+      loadConfig({ ...base, ...vapid, VAPID_SUBJECT: "ops@example.test" }),
+    ).toThrow("Invalid VAPID_SUBJECT");
+    let message = "";
+    try {
+      loadConfig({ ...base, ...vapid, VAPID_PRIVATE_KEY: "secret Priv+1" });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain("Invalid VAPID keys");
+    expect(message).not.toContain("secret");
+    expect(() => loadConfig({ ...base, PUSH_PROVIDER: "fcm" })).toThrow(
+      "Invalid PUSH_PROVIDER",
+    );
+  });
+
+  it("reads the FCM service account inline (project id from it or FCM_PROJECT_ID)", () => {
+    const account = JSON.stringify({
+      project_id: "from-account",
+      client_email: "push@x.iam.gserviceaccount.com",
+      private_key:
+        "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n",
+    });
+    const fcm = loadConfig({ ...base, FCM_SERVICE_ACCOUNT_JSON: account }).push
+      .fcm;
+    expect(fcm).toMatchObject({
+      projectId: "from-account",
+      serviceAccount: {
+        clientEmail: "push@x.iam.gserviceaccount.com",
+        tokenUri: "https://oauth2.googleapis.com/token",
+      },
+    });
+    expect(
+      loadConfig({
+        ...base,
+        FCM_SERVICE_ACCOUNT_JSON: account,
+        FCM_PROJECT_ID: "override",
+      }).push.fcm?.projectId,
+    ).toBe("override");
+    expect(() =>
+      loadConfig({ ...base, FCM_SERVICE_ACCOUNT_JSON: "{not json" }),
+    ).toThrow("not JSON");
+    expect(() => loadConfig({ ...base, FCM_PROJECT_ID: "p" })).toThrow(
+      "FCM_PROJECT_ID needs",
+    );
+    expect(() =>
+      loadConfig({ ...base, FCM_SERVICE_ACCOUNT_FILE: "/nonexistent.json" }),
+    ).toThrow("cannot be read");
   });
 });

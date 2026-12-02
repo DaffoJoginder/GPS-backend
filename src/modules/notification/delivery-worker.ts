@@ -12,6 +12,22 @@ import {
 
 const LEASE_SECONDS = 120;
 
+/** No push provider accepted the message for any of the user's devices (retried). */
+class PushNotAcceptedError extends Error {
+  override name = "PushNotAccepted";
+}
+
+/**
+ * The in-app link a push opens: parents (persona rider) land on their
+ * portal; staff on the alert, else their inbox.
+ */
+export function pushUrl(persona: string, alertId: string | null): string {
+  if (persona === "rider") return "/parent";
+  return alertId
+    ? `/alerts?id=${encodeURIComponent(alertId)}`
+    : "/notifications";
+}
+
 /** 30 s, 60 s, 120 s, … capped at one hour (attempt is 1-based). */
 export function backoffSeconds(attempt: number): number {
   return Math.min(30 * 2 ** Math.max(0, attempt - 1), 3600);
@@ -117,8 +133,11 @@ export class DeliveryWorker {
       switch (row.channel) {
         case "SMS":
           if (!user.phone) return this.skip(row, "recipient.noPhone");
-          messageId = (await this.providers.sms.send(user.phone, body))
-            .messageId;
+          messageId = (
+            await this.providers.sms.send(user.phone, body, {
+              dltTemplateId: template.dlt_template_id ?? null,
+            })
+          ).messageId;
           break;
         case "EMAIL":
           if (!user.email) return this.skip(row, "recipient.noEmail");
@@ -129,21 +148,35 @@ export class DeliveryWorker {
           });
           break;
         case "PUSH": {
-          const tokens = await this.repos.pushTokens.tokensOf(
+          const targets = await this.repos.pushTokens.targetsOf(
             row.organization_id,
             row.user_id,
           );
-          if (tokens.length === 0) return this.skip(row, "recipient.noPush");
+          if (targets.length === 0) return this.skip(row, "recipient.noPush");
+          const notificationId = await this.repos.notifications.idByDedupeKey(
+            row.organization_id,
+            row.user_id,
+            row.dedupe_key,
+          );
           const result = await this.providers.push.send({
-            tokens,
+            targets,
             title: subject,
             body,
             data: {
-              eventCode: row.event_code,
+              url: pushUrl(user.persona, row.alert_id),
+              ...(notificationId ? { notificationId } : {}),
               ...(row.alert_id ? { alertId: row.alert_id } : {}),
             },
           });
           await this.repos.pushTokens.forget(result.invalidTokens);
+          // SENT only when a provider took it for at least one device.
+          if (result.accepted === 0) {
+            const gone = new Set(result.invalidTokens);
+            if (targets.every((t) => gone.has(t.token))) {
+              return this.skip(row, "recipient.noPush");
+            }
+            throw new PushNotAcceptedError();
+          }
           break;
         }
       }

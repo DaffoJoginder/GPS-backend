@@ -52,6 +52,7 @@ export const updatePassengerSchema = z
     firstName: name,
     lastName: text(120).nullable(),
     photoUrl: photoUrl.nullable(),
+    photoFileId: z.uuid().nullable(),
     profile: profilePatch,
     status: z.enum(PASSENGER_STATUSES),
   })

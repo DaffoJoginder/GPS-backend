@@ -11,7 +11,7 @@ import { AuditLogsRepository, FilesRepository } from "../repository/index.js";
 
 /**
  * /api/audit-logs (audit.view, org-wide), /api/platform/audit-logs
- * (platform.org.manage or platform.user.manage) and /api/files (tenant
+ * (platform.audit.view: Super Admin only) and /api/files (tenant
  * users; the purpose's permission is checked before the body is read).
  */
 export function createSystemRouter(
@@ -37,7 +37,7 @@ export function createSystemRouter(
   );
   router.get(
     "/platform/audit-logs",
-    guards.requireAnyPermission("platform.org.manage", "platform.user.manage"),
+    guards.requirePermission("platform.audit.view"),
     controller.platformAudit,
   );
   router.post("/files", tenant, controller.upload);

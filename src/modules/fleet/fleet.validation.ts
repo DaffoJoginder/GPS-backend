@@ -100,6 +100,7 @@ export const updateStaffSchema = z
     ...staffFields,
     kind: z.enum(STAFF_KINDS),
     status: z.enum(STAFF_STATUSES),
+    photoFileId: z.uuid().nullable(),
   })
   .partial()
   .strict();

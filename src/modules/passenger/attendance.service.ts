@@ -27,6 +27,11 @@ export interface RosterPassenger {
   externalId: string;
   profile: ProfileView;
   photoUrl: string | null;
+  /**
+   * An uploaded photo exists: crew fetch it from
+   * GET /api/field/trips/:tripId/passengers/:passengerId/photo.
+   */
+  hasPhoto: boolean;
   state: AttendanceState;
 }
 
@@ -147,6 +152,7 @@ export class AttendanceService {
         externalId: p.external_id,
         profile: toProfileView(p.profile),
         photoUrl: p.photo_url,
+        hasPhoto: Boolean(p.photo_file_id),
         state,
       });
     }
@@ -170,6 +176,28 @@ export class AttendanceService {
       counts,
       stops: groups,
     };
+  }
+
+  /**
+   * The uploaded photo of a rider on this trip's roster (same access as the
+   * roster): its file id, or null without one. A rider not on the roster
+   * is 404, so the photo of any other passenger stays out of reach.
+   */
+  async rosterPhotoFileId(
+    actor: Actor,
+    tripId: string,
+    passengerId: string,
+  ): Promise<string | null> {
+    const roster = await this.roster(actor, tripId);
+    const onRoster = roster.stops.some((s) =>
+      s.passengers.some((p) => p.id === passengerId),
+    );
+    if (!onRoster) throw new HttpError(404, MessageKey.PASSENGER_NOT_FOUND);
+    const passenger = await this.repos.passengers.findById(
+      getActorOrgId(actor),
+      passengerId,
+    );
+    return passenger?.photo_file_id ?? null;
   }
 
   async mark(

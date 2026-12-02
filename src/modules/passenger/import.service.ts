@@ -457,6 +457,7 @@ export class ImportService {
           first_name: input.firstName,
           last_name: input.lastName,
           photo_url: null,
+          photo_file_id: null,
           profile: patchProfile({}, profile),
           status: "ACTIVE",
           created_at: new Date(),

@@ -166,6 +166,7 @@ export class OrganizationsService {
         contact_email: body.contactEmail,
         contact_phone: body.contactPhone ?? null,
         logo_url: null,
+        logo_file_id: null,
         sms_credits_remaining: plan.sms_credits,
         default_settings: null,
         created_at: new Date(),

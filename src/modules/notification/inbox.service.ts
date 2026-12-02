@@ -58,8 +58,15 @@ export class InboxService {
     userId: string,
     token: string,
     platform: PushPlatform,
+    keys: { p256dh: string; auth: string } | null = null,
   ): Promise<void> {
-    await this.repos.pushTokens.register(orgId, userId, token, platform);
+    await this.repos.pushTokens.register(
+      orgId,
+      userId,
+      token,
+      platform,
+      platform === "web" ? keys : null,
+    );
   }
 
   async removePushToken(orgId: string, userId: string, token: string) {

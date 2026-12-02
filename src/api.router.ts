@@ -119,7 +119,7 @@ export function createApiRouter(db: Knex, deps: ApiDeps = {}): Router {
   router.use(createTransportRouter(db, guards));
   router.use(createPassengerRouter(db, guards, { entitlements }));
   router.use(createTrackingRouter(db, guards));
-  router.use(createFieldRouter(db, guards));
+  router.use(createFieldRouter(db, guards, { storage }));
   router.use(createParentRouter(db, guards));
   const config = getConfig();
   router.use(
@@ -132,6 +132,11 @@ export function createApiRouter(db: Knex, deps: ApiDeps = {}): Router {
   router.use(
     createNotificationRouter(db, guards, {
       smsWebhookSecret: config.smsWebhookSecret,
+      // PUSH_PROVIDER=log sends nothing, so browsers are not asked to subscribe.
+      vapidPublicKey:
+        config.pushProvider === "log"
+          ? null
+          : (config.push?.vapid?.publicKey ?? null),
     }),
   );
   router.use(createDashboardRouter(db, guards));

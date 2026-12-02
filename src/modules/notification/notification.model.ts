@@ -6,7 +6,7 @@ export type OutboundChannel = Exclude<Channel, "IN_APP">;
 export const SEVERITIES = ["INFO", "WARNING", "CRITICAL"] as const;
 export type Severity = (typeof SEVERITIES)[number];
 
-export const PUSH_PLATFORMS = ["WEB", "IOS", "ANDROID"] as const;
+export const PUSH_PLATFORMS = ["web", "android", "ios"] as const;
 export type PushPlatform = (typeof PUSH_PLATFORMS)[number];
 
 export type DeliveryStatus =
@@ -71,6 +71,8 @@ export interface TemplateRow {
   language: string;
   subject: string | null;
   body: string;
+  /** India DLT registration of an SMS template (19 digits); null otherwise. */
+  dlt_template_id: string | null;
   updated_at: Date;
 }
 

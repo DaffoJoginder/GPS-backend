@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import request from "supertest";
 import type { Knex } from "knex";
 import {
@@ -11,6 +14,7 @@ import {
   it,
 } from "vitest";
 import { createApp } from "../../../src/app.js";
+import { LocalFileStorage } from "../../../src/core/storage/index.js";
 import { dateInZone } from "../../../src/modules/transport/index.js";
 import { cleanDb, closeTestDb, openTestDb } from "../../helpers/db.js";
 import { FakeGeocoder } from "../../helpers/fake-geocoder.js";
@@ -18,6 +22,7 @@ import {
   bearer,
   login,
   seedOrg,
+  seedFile,
   seedPassenger,
   seedRoute,
   seedSite,
@@ -26,6 +31,7 @@ import {
   seedTrip,
   seedUser,
   seedVehicle,
+  TEST_PNG,
 } from "../../helpers/fixtures.js";
 
 let db: Knex;
@@ -42,11 +48,15 @@ let yesterdayTrip: string;
 let foreignTrip: string;
 let rider: string;
 let bus: string;
-const app = () => createApp({ db, geocoder: new FakeGeocoder() });
+let storageDir: string;
+let storage: LocalFileStorage;
+const app = () => createApp({ db, geocoder: new FakeGeocoder(), storage });
 const today = () => dateInZone(new Date(), "Asia/Kolkata");
 
 beforeAll(async () => {
   db = await openTestDb();
+  storageDir = await mkdtemp(join(tmpdir(), "gps-field-"));
+  storage = new LocalFileStorage(storageDir);
 });
 beforeEach(async () => {
   orgId = await seedOrg(db, "alpha", { timezone: "Asia/Kolkata" });
@@ -157,7 +167,10 @@ beforeEach(async () => {
   otherOrgDriver = (await login(app(), "beta", "driver@beta.test")).accessToken;
 });
 afterEach(() => cleanDb(db));
-afterAll(() => closeTestDb(db));
+afterAll(async () => {
+  await closeTestDb(db);
+  await rm(storageDir, { recursive: true, force: true });
+});
 
 const get = (token: string, path: string) =>
   request(app()).get(path).set(bearer(token));
@@ -318,5 +331,61 @@ describe("crew operations through the shared endpoints", () => {
     const ended = await post(driver, `/api/trips/${myTrip}/end`);
     expect(ended.status).toBe(200);
     expect(ended.body.data.status).toBe("COMPLETED");
+  });
+});
+
+describe("GET /api/field/trips/:tripId/passengers/:passengerId/photo", () => {
+  const photo = (token: string, tripId: string, passengerId: string) =>
+    get(token, `/api/field/trips/${tripId}/passengers/${passengerId}/photo`);
+
+  it("streams the photo of a rider on the crew's own trip, and flags it on the roster", async () => {
+    const before = await get(driver, `/api/field/trips/${myTrip}`);
+    expect(before.body.data.roster.stops[0].passengers[0].hasPhoto).toBe(false);
+    expect((await photo(driver, myTrip, rider)).status).toBe(404);
+
+    const fileId = await seedFile(db, orgId, "PASSENGER_PHOTO", storage);
+    await db("passengers")
+      .where({ id: rider })
+      .update({ photo_file_id: fileId });
+    const after = await get(driver, `/api/field/trips/${myTrip}`);
+    expect(after.body.data.roster.stops[0].passengers[0].hasPhoto).toBe(true);
+
+    for (const crew of [driver, attendant]) {
+      const res = await photo(crew, myTrip, rider).buffer(true);
+      expect(res.status).toBe(200);
+      expect(res.headers["content-type"]).toBe("image/png");
+      expect(res.headers["cache-control"]).toBe("private, max-age=300");
+      expect(Buffer.compare(res.body as Buffer, TEST_PNG)).toBe(0);
+    }
+    // Crew still have no passenger.view: the file itself stays closed.
+    expect((await get(driver, `/api/files/${fileId}/content`)).status).toBe(
+      404,
+    );
+  });
+
+  it("404s a rider not on the trip's roster, 403s non-crew and other personas", async () => {
+    const fileId = await seedFile(db, orgId, "PASSENGER_PHOTO", storage);
+    const stranger = await seedPassenger(db, orgId, site, "P2", {
+      photo_file_id: fileId,
+    });
+    await db("passengers")
+      .where({ id: rider })
+      .update({ photo_file_id: fileId });
+    const notOnTrip = await photo(driver, myTrip, stranger);
+    expect(notOnTrip.status).toBe(404);
+    expect((await photo(driver, myTrip, randomUUID())).status).toBe(404);
+    // Rider of my trip, asked through a trip I don't crew.
+    const other = await photo(otherDriver, myTrip, rider);
+    expect(other.status).toBe(403);
+    expect(other.body.error.messageKey).toBe("field.notCrew");
+    expect((await photo(siteAdmin, myTrip, rider)).status).toBe(403);
+    expect((await photo(otherOrgDriver, myTrip, rider)).status).toBe(404);
+    expect(
+      (
+        await request(app()).get(
+          `/api/field/trips/${myTrip}/passengers/${rider}/photo`,
+        )
+      ).status,
+    ).toBe(401);
   });
 });

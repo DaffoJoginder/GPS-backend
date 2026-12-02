@@ -22,6 +22,12 @@ export type { TripGuardian } from "./repository/index.js";
 /** A trip's boarding roster with the same access rule as GET /api/trips/:id/roster (the field app). */
 export interface TripRosterReader {
   roster(actor: Actor, tripId: string): Promise<Roster>;
+  /** File id of a roster rider's uploaded photo (null: none); 404 for a rider not on the roster. */
+  rosterPhotoFileId(
+    actor: Actor,
+    tripId: string,
+    passengerId: string,
+  ): Promise<string | null>;
 }
 
 export function createTripRosterReader(db: Knex): TripRosterReader {
@@ -30,5 +36,9 @@ export function createTripRosterReader(db: Knex): TripRosterReader {
     createTransactionRunner(db, createPassengerRepos),
     createTripAccess(db),
   );
-  return { roster: (actor, tripId) => service.roster(actor, tripId) };
+  return {
+    roster: (actor, tripId) => service.roster(actor, tripId),
+    rosterPhotoFileId: (actor, tripId, passengerId) =>
+      service.rosterPhotoFileId(actor, tripId, passengerId),
+  };
 }

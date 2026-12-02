@@ -211,6 +211,7 @@ export class StaffService {
         joining_date: body.joiningDate ?? null,
         emergency_contact_name: body.emergencyContactName ?? null,
         emergency_contact_phone: body.emergencyContactPhone ?? null,
+        photo_file_id: null,
         created_at: new Date(),
         updated_at: new Date(),
       });
@@ -238,6 +239,19 @@ export class StaffService {
     if (body.userId != null && body.userId !== staff.user_id) {
       await this.assertLinkable(orgId, body.userId, staff.id);
     }
+    if (
+      body.photoFileId !== undefined &&
+      body.photoFileId !== staff.photo_file_id
+    ) {
+      await this.repos.files.assertUsable(
+        actor,
+        orgId,
+        body.photoFileId,
+        "STAFF_PHOTO",
+        "staff.manage",
+        "photoFileId",
+      );
+    }
     const patch: Partial<StaffProfile> = { updated_at: new Date() };
     if (body.kind !== undefined) patch.kind = body.kind;
     if (body.name !== undefined) patch.name = body.name;
@@ -255,6 +269,7 @@ export class StaffService {
       patch.licence_expiry = body.licenceExpiry;
     }
     if (body.joiningDate !== undefined) patch.joining_date = body.joiningDate;
+    if (body.photoFileId !== undefined) patch.photo_file_id = body.photoFileId;
     if (body.emergencyContactName !== undefined) {
       patch.emergency_contact_name = body.emergencyContactName;
     }

@@ -35,6 +35,8 @@ export interface Passenger {
   first_name: string;
   last_name: string | null;
   photo_url: string | null;
+  /** Uploaded photo (files, purpose PASSENGER_PHOTO). */
+  photo_file_id: string | null;
   profile: PassengerProfile;
   status: PassengerStatus;
   created_at: Date;
@@ -165,6 +167,8 @@ export interface PassengerListItem {
   name: string;
   profile: ProfileView;
   photoUrl: string | null;
+  /** Uploaded photo; its bytes are at GET /api/files/:id/content. */
+  photoFileId: string | null;
   status: PassengerStatus;
   primaryGuardian: {
     userId: string;

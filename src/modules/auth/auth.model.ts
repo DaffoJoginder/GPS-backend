@@ -23,6 +23,7 @@ export interface Organization {
   contact_email: string | null;
   contact_phone: string | null;
   logo_url: string | null;
+  logo_file_id: string | null;
   sms_credits_remaining: number;
   default_settings: unknown;
   created_at: Date;

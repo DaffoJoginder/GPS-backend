@@ -1,4 +1,5 @@
 import type { Knex } from "knex";
+import { FileReferences } from "../../core/storage/index.js";
 import { createParentAccounts, type ParentAccounts } from "../access/index.js";
 import { OrganizationsRepository } from "../auth/index.js";
 import { SitesRepository } from "../site/index.js";
@@ -32,6 +33,8 @@ export interface PassengerRepos {
   orgs: OrganizationsRepository;
   /** Guardian accounts, through the access module (same transaction). */
   parents: ParentAccounts;
+  /** Uploaded files a rider's photo may point at. */
+  files: FileReferences;
 }
 
 export function createPassengerRepos(db: Knex): PassengerRepos {
@@ -48,5 +51,6 @@ export function createPassengerRepos(db: Knex): PassengerRepos {
     trips: new TripsRepository(db),
     orgs: new OrganizationsRepository(db),
     parents: createParentAccounts(db),
+    files: new FileReferences(db),
   };
 }

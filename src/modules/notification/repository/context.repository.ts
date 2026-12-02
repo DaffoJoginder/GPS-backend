@@ -55,7 +55,13 @@ export class NotificationContextRepository {
     orgId: string,
     userId: string,
   ): Promise<
-    { phone: string | null; email: string | null; timezone: string } | undefined
+    | {
+        phone: string | null;
+        email: string | null;
+        persona: string;
+        timezone: string;
+      }
+    | undefined
   > {
     return (await this.db(`${Tables.USERS} as u`)
       .join(`${Tables.ORGANIZATIONS} as o`, "o.id", "u.organization_id")
@@ -64,8 +70,13 @@ export class NotificationContextRepository {
         "u.id": userId,
         "u.status": "ACTIVE",
       })
-      .first("u.phone", "u.email", "o.timezone")) as
-      | { phone: string | null; email: string | null; timezone: string }
+      .first("u.phone", "u.email", "u.persona", "o.timezone")) as
+      | {
+          phone: string | null;
+          email: string | null;
+          persona: string;
+          timezone: string;
+        }
       | undefined;
   }
 }

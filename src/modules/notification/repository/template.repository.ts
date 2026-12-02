@@ -33,6 +33,24 @@ export class TemplatesRepository {
       .first()) as TemplateRow | undefined;
   }
 
+  /** The organisation's override of exactly this key, else the system template. */
+  async effective(
+    orgId: string,
+    key: { eventCode: string; channel: OutboundChannel; language: string },
+  ): Promise<TemplateRow | undefined> {
+    return (await this.db(Tables.NOTIFICATION_TEMPLATES)
+      .where({
+        event_code: key.eventCode,
+        channel: key.channel,
+        language: key.language,
+      })
+      .where((q) =>
+        q.whereNull("organization_id").orWhere("organization_id", orgId),
+      )
+      .orderByRaw("(organization_id IS NOT NULL) DESC")
+      .first()) as TemplateRow | undefined;
+  }
+
   async systemExists(
     eventCode: string,
     channel: OutboundChannel,
@@ -49,13 +67,19 @@ export class TemplatesRepository {
   async upsertOverride(
     orgId: string,
     key: { eventCode: string; channel: OutboundChannel; language: string },
-    value: { subject: string | null; body: string; userId: string },
+    value: {
+      subject: string | null;
+      body: string;
+      dltTemplateId: string | null;
+      userId: string;
+    },
   ): Promise<TemplateRow> {
     const result = (await this.db.raw(
-      `INSERT INTO ${Tables.NOTIFICATION_TEMPLATES} (organization_id, event_code, channel, language, subject, body, updated_by)
-       VALUES (:orgId, :eventCode, :channel, :language, :subject, :body, :userId)
+      `INSERT INTO ${Tables.NOTIFICATION_TEMPLATES} (organization_id, event_code, channel, language, subject, body, dlt_template_id, updated_by)
+       VALUES (:orgId, :eventCode, :channel, :language, :subject, :body, :dltTemplateId, :userId)
        ON CONFLICT (organization_id, event_code, channel, language) WHERE organization_id IS NOT NULL
        DO UPDATE SET subject = EXCLUDED.subject, body = EXCLUDED.body,
+                     dlt_template_id = EXCLUDED.dlt_template_id,
                      updated_by = EXCLUDED.updated_by, updated_at = now()
        RETURNING *`,
       { orgId, ...key, ...value },

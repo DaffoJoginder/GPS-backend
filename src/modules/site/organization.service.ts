@@ -17,6 +17,7 @@ function toProfile(row: OrganizationProfileRow): OrganizationProfile {
     industry: row.industry,
     timezone: row.timezone,
     logoUrl: row.logo_url,
+    logoFileId: row.logo_file_id ?? null,
     contactEmail: row.contact_email,
     contactPhone: row.contact_phone,
     defaultSettings: orgDefaults(row.default_settings),
@@ -48,10 +49,26 @@ export class OrganizationProfileService {
   ): Promise<OrganizationProfile> {
     const orgId = getActorOrgId(actor);
     const current = await this.row(orgId);
+    if (
+      body.logoFileId !== undefined &&
+      body.logoFileId !== current.logo_file_id
+    ) {
+      await this.repos.files.assertUsable(
+        actor,
+        orgId,
+        body.logoFileId,
+        "ORG_LOGO",
+        "org_settings.manage",
+        "logoFileId",
+      );
+    }
     const updated = await this.repos.organization.update(orgId, {
       ...(body.name !== undefined ? { name: body.name } : {}),
       ...(body.timezone !== undefined ? { timezone: body.timezone } : {}),
       ...(body.logoUrl !== undefined ? { logo_url: body.logoUrl } : {}),
+      ...(body.logoFileId !== undefined
+        ? { logo_file_id: body.logoFileId }
+        : {}),
       ...(body.contactEmail !== undefined
         ? { contact_email: body.contactEmail }
         : {}),

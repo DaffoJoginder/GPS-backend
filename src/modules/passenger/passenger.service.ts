@@ -126,6 +126,7 @@ export class PassengersService {
         name: fullName(p),
         profile: toProfileView(p.profile),
         photoUrl: p.photo_url,
+        photoFileId: p.photo_file_id ?? null,
         status: p.status,
         primaryGuardian: primary
           ? {
@@ -233,6 +234,7 @@ export class PassengersService {
           first_name: body.firstName,
           last_name: body.lastName ?? null,
           photo_url: body.photoUrl ?? null,
+          photo_file_id: null,
           profile: patchProfile({}, body.profile),
           status,
           created_at: new Date(),
@@ -254,6 +256,19 @@ export class PassengersService {
     body: UpdatePassengerBody,
   ): Promise<PassengerDetail> {
     const { orgId, passenger } = await this.load(actor, id, "passenger.manage");
+    if (
+      body.photoFileId !== undefined &&
+      body.photoFileId !== passenger.photo_file_id
+    ) {
+      await this.repos.files.assertUsable(
+        actor,
+        orgId,
+        body.photoFileId,
+        "PASSENGER_PHOTO",
+        "passenger.manage",
+        "photoFileId",
+      );
+    }
     const updated = await this.transaction(async (repos) => {
       // Coming back from LEFT counts against the plan again.
       if (
@@ -275,6 +290,9 @@ export class PassengersService {
         ...(body.firstName !== undefined ? { first_name: body.firstName } : {}),
         ...(body.lastName !== undefined ? { last_name: body.lastName } : {}),
         ...(body.photoUrl !== undefined ? { photo_url: body.photoUrl } : {}),
+        ...(body.photoFileId !== undefined
+          ? { photo_file_id: body.photoFileId }
+          : {}),
         ...(body.profile !== undefined
           ? { profile: patchProfile(passenger.profile, body.profile) }
           : {}),

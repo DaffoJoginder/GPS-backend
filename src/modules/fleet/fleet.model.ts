@@ -88,6 +88,8 @@ export interface StaffProfile {
   joining_date: string | null;
   emergency_contact_name: string | null;
   emergency_contact_phone: string | null;
+  /** Uploaded photo (files, purpose STAFF_PHOTO). */
+  photo_file_id: string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -169,6 +171,8 @@ export interface StaffView {
   joiningDate: string | null;
   emergencyContactName: string | null;
   emergencyContactPhone: string | null;
+  /** Uploaded photo; its bytes are at GET /api/files/:id/content. */
+  photoFileId: string | null;
   createdAt: string;
 }
 
@@ -235,6 +239,7 @@ export function toStaffView(
     joiningDate: row.joining_date,
     emergencyContactName: row.emergency_contact_name,
     emergencyContactPhone: row.emergency_contact_phone,
+    photoFileId: row.photo_file_id ?? null,
     createdAt: row.created_at.toISOString(),
   };
 }

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 
 export interface AuthConfig {
@@ -33,8 +34,14 @@ export interface Config {
   smsProvider: string;
   /** core/mail provider; only `log` exists so far. */
   mailProvider: string;
-  /** core/push provider; only `log` exists so far. */
+  /**
+   * core/push: `auto` (default) sends web registrations through Web Push
+   * when VAPID keys are set and android/ios through FCM when a service
+   * account is set, logging the rest; `log` logs every push.
+   */
   pushProvider: string;
+  /** Web Push (VAPID) and FCM credentials; secrets, never logged. */
+  push: PushConfig;
   /**
    * HMAC-SHA256 secret of the SMS provider's delivery-status webhook. Null
    * when unset: the webhook then refuses every call (fails closed).
@@ -75,6 +82,34 @@ export interface Config {
   /** Prometheus endpoints: API `/metrics`, worker `WORKER_METRICS_PORT`. */
   metrics: MetricsConfig;
   auth: AuthConfig;
+}
+
+export interface VapidConfig {
+  /** URL-safe base64 P-256 public key; served to browsers by GET /api/notifications/push-config. */
+  publicKey: string;
+  privateKey: string;
+  /** `mailto:` or `https:` contact the push services may use. */
+  subject: string;
+}
+
+export interface FcmServiceAccount {
+  clientEmail: string;
+  /** PEM private key of the service account (RS256). */
+  privateKey: string;
+  /** OAuth2 token endpoint of the account. */
+  tokenUri: string;
+}
+
+export interface FcmConfig {
+  projectId: string;
+  serviceAccount: FcmServiceAccount;
+}
+
+export interface PushConfig {
+  /** Null when VAPID_* are unset: web registrations are only logged. */
+  vapid: VapidConfig | null;
+  /** Null when no service account is set: android/ios pushes are only logged. */
+  fcm: FcmConfig | null;
 }
 
 export interface DomainEventsConfig {
@@ -194,7 +229,7 @@ export interface GeocoderConfig {
 const MIN_SECRET_LENGTH = 32;
 const SMS_PROVIDERS = ["log"];
 const MAIL_PROVIDERS = ["log"];
-const PUSH_PROVIDERS = ["log"];
+const PUSH_PROVIDERS = ["auto", "log"];
 
 function positiveInt(
   env: NodeJS.ProcessEnv,
@@ -252,6 +287,79 @@ function oneOf(
     );
   }
   return value;
+}
+
+function loadVapid(env: NodeJS.ProcessEnv): VapidConfig | null {
+  const publicKey = env.VAPID_PUBLIC_KEY?.trim() || "";
+  const privateKey = env.VAPID_PRIVATE_KEY?.trim() || "";
+  const subject = env.VAPID_SUBJECT?.trim() || "";
+  if (!publicKey && !privateKey && !subject) return null;
+  if (!publicKey || !privateKey || !subject) {
+    throw new Error(
+      "VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT must be set together",
+    );
+  }
+  if (!/^(mailto:|https:)/.test(subject)) {
+    throw new Error("Invalid VAPID_SUBJECT (expected mailto: or https:)");
+  }
+  const base64url = /^[A-Za-z0-9_-]+$/;
+  if (!base64url.test(publicKey) || !base64url.test(privateKey)) {
+    // Never echo the values: they are keys.
+    throw new Error("Invalid VAPID keys (expected URL-safe base64)");
+  }
+  return { publicKey, privateKey, subject };
+}
+
+function loadFcm(env: NodeJS.ProcessEnv): FcmConfig | null {
+  const inline = env.FCM_SERVICE_ACCOUNT_JSON?.trim() || "";
+  const file = env.FCM_SERVICE_ACCOUNT_FILE?.trim() || "";
+  const projectIdEnv = env.FCM_PROJECT_ID?.trim() || "";
+  if (!inline && !file) {
+    if (projectIdEnv) {
+      throw new Error(
+        "FCM_PROJECT_ID needs FCM_SERVICE_ACCOUNT_JSON or FCM_SERVICE_ACCOUNT_FILE",
+      );
+    }
+    return null;
+  }
+  if (inline && file) {
+    throw new Error(
+      "Set only one of FCM_SERVICE_ACCOUNT_JSON and FCM_SERVICE_ACCOUNT_FILE",
+    );
+  }
+  let raw: string;
+  try {
+    raw = inline || readFileSync(file, "utf8");
+  } catch {
+    throw new Error("FCM_SERVICE_ACCOUNT_FILE cannot be read");
+  }
+  let account: Record<string, unknown>;
+  try {
+    account = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    // Never echo the content: it holds a private key.
+    throw new Error("Invalid FCM service account (not JSON)");
+  }
+  const text = (key: string) =>
+    typeof account[key] === "string" ? (account[key] as string).trim() : "";
+  const clientEmail = text("client_email");
+  const privateKey = text("private_key");
+  const projectId = projectIdEnv || text("project_id");
+  const tokenUri = text("token_uri") || "https://oauth2.googleapis.com/token";
+  if (!clientEmail || !privateKey || !projectId) {
+    throw new Error(
+      "Invalid FCM service account (needs client_email, private_key and a project id)",
+    );
+  }
+  try {
+    if (new URL(tokenUri).protocol !== "https:") throw new Error();
+  } catch {
+    throw new Error("Invalid FCM service account token_uri");
+  }
+  return {
+    projectId,
+    serviceAccount: { clientEmail, privateKey, tokenUri },
+  };
 }
 
 /** Reads and validates the environment once. Throws on a missing or invalid required value. */
@@ -343,7 +451,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     appBaseUrl: appBaseUrl.replace(/\/+$/, ""),
     smsProvider: oneOf(env, "SMS_PROVIDER", SMS_PROVIDERS, "log"),
     mailProvider: oneOf(env, "MAIL_PROVIDER", MAIL_PROVIDERS, "log"),
-    pushProvider: oneOf(env, "PUSH_PROVIDER", PUSH_PROVIDERS, "log"),
+    pushProvider: oneOf(env, "PUSH_PROVIDER", PUSH_PROVIDERS, "auto"),
+    push: { vapid: loadVapid(env), fcm: loadFcm(env) },
     smsWebhookSecret: env.SMS_WEBHOOK_SECRET?.trim() || null,
     alerts: {
       sweepIntervalSeconds: Math.max(

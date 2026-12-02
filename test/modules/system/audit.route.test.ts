@@ -4,6 +4,11 @@ import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../../../src/app.js";
 import { sanitizeAuditData } from "../../../src/core/audit/index.js";
+import {
+  PLATFORM_ROLE_PERMISSIONS,
+  PLATFORM_ROLES,
+} from "../../../src/core/authorization/index.js";
+import * as auditPermissionMigration from "../../../src/core/db/migrations/055_platform_audit_permission.js";
 import { cleanDb, closeTestDb, openTestDb } from "../../helpers/db.js";
 import {
   bearer,
@@ -226,6 +231,45 @@ describe("audit trail", () => {
     expect(all.body.meta.total).toBe(2);
     expect(all.body.data[0].organizationName).toBe("Org alpha");
     expect((await get("admin", "/api/platform/audit-logs")).status).toBe(403);
+  });
+
+  it("is Super Admin only: SA reads it, PS, FINANCE and OPS get 403", async () => {
+    for (const role of PLATFORM_ROLES) {
+      await seedPlatformUser(db, `role-${role.toLowerCase()}@bustrack.test`, {
+        role,
+        permissions: [...PLATFORM_ROLE_PERMISSIONS[role]],
+      });
+      const token = (
+        await platformLogin(app(), `role-${role.toLowerCase()}@bustrack.test`)
+      ).accessToken;
+      const res = await request(app())
+        .get("/api/platform/audit-logs")
+        .set(bearer(token));
+      expect([role, res.status]).toEqual([role, role === "SA" ? 200 : 403]);
+    }
+    expect(PLATFORM_ROLE_PERMISSIONS.SA).toContain("platform.audit.view");
+  });
+
+  it("migration 055 grants platform.audit.view to existing SAs only, and down removes it", async () => {
+    const sa = await seedPlatformUser(db, "old-sa@bustrack.test", {
+      role: "SA",
+      permissions: ["platform.org.manage"],
+    });
+    const ps = await seedPlatformUser(db, "old-ps@bustrack.test", {
+      role: "PS",
+      permissions: ["platform.org.manage"],
+    });
+    const perms = async (id: string) =>
+      (await db("platform_users").where({ id }).first()).permissions;
+    await auditPermissionMigration.up(db);
+    await auditPermissionMigration.up(db); // idempotent
+    expect(await perms(sa)).toEqual([
+      "platform.org.manage",
+      "platform.audit.view",
+    ]);
+    expect(await perms(ps)).toEqual(["platform.org.manage"]);
+    await auditPermissionMigration.down(db);
+    expect(await perms(sa)).toEqual(["platform.org.manage"]);
   });
 
   it("is append-only", async () => {

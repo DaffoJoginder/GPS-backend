@@ -15,7 +15,10 @@ import {
 import { MessageKey } from "../../../i18n/message-keys.js";
 import type { InboxService } from "../inbox.service.js";
 import type { OutboundChannel } from "../notification.model.js";
-import { listQuerySchema } from "../notification.validation.js";
+import {
+  listQuerySchema,
+  type PushTokenInput,
+} from "../notification.validation.js";
 import type { PreferenceService } from "../preference.service.js";
 import type { SmsWebhookService } from "../sms-webhook.service.js";
 import type { TemplateKey, TemplateService } from "../template.service.js";
@@ -49,14 +52,24 @@ function templateKey(req: Request): TemplateKey {
   };
 }
 
+export interface PushConfigView {
+  webPush: { enabled: boolean; vapidPublicKey: string | null };
+}
+
 export function createNotificationController(services: {
   inbox: InboxService;
   preferences: PreferenceService;
   templates: TemplateService;
   webhook: SmsWebhookService;
+  pushConfig: PushConfigView;
 }) {
-  const { inbox, preferences, templates, webhook } = services;
+  const { inbox, preferences, templates, webhook, pushConfig } = services;
   return {
+    /** What a client needs to register for push (the VAPID public key is public by design). */
+    async getPushConfig(_req: Request, res: Response): Promise<void> {
+      sendSuccess(res, 200, pushConfig);
+    },
+
     async list(req: Request, res: Response): Promise<void> {
       const { orgId, userId } = self(req);
       const parsed = listQuerySchema.safeParse(req.query);
@@ -107,11 +120,13 @@ export function createNotificationController(services: {
 
     async registerPushToken(req: Request, res: Response): Promise<void> {
       const { orgId, userId } = self(req);
+      const body = req.body as PushTokenInput;
       await inbox.registerPushToken(
         orgId,
         userId,
-        req.body.token,
-        req.body.platform,
+        body.token,
+        body.platform,
+        body.platform === "web" ? body.keys : null,
       );
       res.status(204).send();
     },

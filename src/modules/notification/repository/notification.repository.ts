@@ -44,6 +44,22 @@ export class NotificationsRepository extends TenantRepository<NotificationRow> {
     return { data, total: Number(count) };
   }
 
+  /** The inbox row an outbox delivery announces (same user and dedupe key), if any. */
+  async idByDedupeKey(
+    orgId: string,
+    userId: string,
+    dedupeKey: string,
+  ): Promise<string | null> {
+    const row = (await this.db(Tables.NOTIFICATIONS)
+      .where({
+        organization_id: orgId,
+        user_id: userId,
+        dedupe_key: dedupeKey,
+      })
+      .first("id")) as { id: string } | undefined;
+    return row?.id ?? null;
+  }
+
   async unreadCount(orgId: string, userId: string): Promise<number> {
     const [{ count }] = (await this.scoped(orgId)
       .where({ user_id: userId })

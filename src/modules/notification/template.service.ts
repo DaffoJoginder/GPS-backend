@@ -14,6 +14,8 @@ export interface TemplateView {
   body: string;
   variables: string[];
   custom: boolean;
+  /** India DLT template id of an SMS template; always null for email and push. */
+  dltTemplateId: string | null;
 }
 
 export interface TemplateKey {
@@ -55,6 +57,11 @@ export class TemplateService {
     ) {
       throw new HttpError(404, MessageKey.NOTIFICATION_TEMPLATE_NOT_FOUND);
     }
+    if (input.dltTemplateId && key.channel !== "SMS") {
+      throw new HttpError(400, MessageKey.NOTIFICATION_TEMPLATE_INVALID, {
+        field: "dltTemplateId",
+      });
+    }
     const unknown = unknownPlaceholders(
       `${input.subject ?? ""} ${input.body}`,
       event.variables,
@@ -64,9 +71,18 @@ export class TemplateService {
         unknown,
       });
     }
+    // Not sent: keep the id the template has now (the override's, else the system one's).
+    const dltTemplateId =
+      key.channel !== "SMS"
+        ? null
+        : input.dltTemplateId !== undefined
+          ? input.dltTemplateId
+          : ((await this.repos.templates.effective(orgId, key))
+              ?.dlt_template_id ?? null);
     const row = await this.repos.templates.upsertOverride(orgId, key, {
       subject: key.channel === "SMS" ? null : (input.subject ?? null),
       body: input.body,
+      dltTemplateId,
       userId,
     });
     return toView(row);
@@ -101,5 +117,6 @@ function toView(row: TemplateRow): TemplateView {
     body: row.body,
     variables: eventDefinition(row.event_code)?.variables ?? [],
     custom: row.organization_id !== null,
+    dltTemplateId: row.dlt_template_id ?? null,
   };
 }
