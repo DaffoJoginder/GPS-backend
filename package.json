@@ -22,7 +22,8 @@
     "seed": "tsx src/seed.ts",
     "lint": "eslint .",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "contract:update": "UPDATE_CONTRACT=1 vitest run test/contract && prettier --write contract/api-contract.json"
   },
   "dependencies": {
     "cookie-parser": "^1.4.7",

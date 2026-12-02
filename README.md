@@ -46,7 +46,16 @@ npm test             # Vitest + Supertest; needs Postgres at TEST_DATABASE_URL a
 npm run typecheck
 npm run lint
 npm run format:check
+npm run contract:update   # rewrite contract/api-contract.json after an API change
 ```
+
+**API contract.** `contract/api-contract.json` lists every `/api` route
+(`METHOD /api/path`, parameters as `:p`), every message key and every audit
+action, read from the running app. `test/contract/api-contract.test.ts` fails
+when the app and the file differ. After changing routes, message keys or
+audit actions, run `npm run contract:update`, commit the file, and copy it to
+GPS-Frontend in the same change (`npm run contract:sync` there), whose
+`npm run check:contract` fails when a frontend call has no route here.
 
 ## Environment
 
