@@ -1,5 +1,6 @@
 import type { Knex } from "knex";
 import { createParentAccounts, type ParentAccounts } from "../access/index.js";
+import { OrganizationsRepository } from "../auth/index.js";
 import { SitesRepository } from "../site/index.js";
 import {
   RouteStopsRepository,
@@ -27,6 +28,8 @@ export interface PassengerRepos {
   routeStops: RouteStopsRepository;
   stops: StopsRepository;
   trips: TripsRepository;
+  /** The organisation row, for its time zone ("today" is the org-local day). */
+  orgs: OrganizationsRepository;
   /** Guardian accounts, through the access module (same transaction). */
   parents: ParentAccounts;
 }
@@ -43,6 +46,7 @@ export function createPassengerRepos(db: Knex): PassengerRepos {
     routeStops: new RouteStopsRepository(db),
     stops: new StopsRepository(db),
     trips: new TripsRepository(db),
+    orgs: new OrganizationsRepository(db),
     parents: createParentAccounts(db),
   };
 }

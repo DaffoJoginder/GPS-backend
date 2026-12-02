@@ -19,7 +19,12 @@ export { TripAccess, assertTripAccess } from "./trip-access.js";
 export type { TripAction, TripContext } from "./trip-access.js";
 export { TripScheduler, TRIP_SCHEDULER_LOCK_KEY } from "./trip-scheduler.js";
 export type { TickResult } from "./trip-scheduler.js";
-export { addDays, dateInZone, wallTimeToInstant } from "./clock.js";
+export {
+  addDays,
+  dateInZone,
+  todayInZone,
+  wallTimeToInstant,
+} from "./clock.js";
 export type {
   Direction,
   Route,

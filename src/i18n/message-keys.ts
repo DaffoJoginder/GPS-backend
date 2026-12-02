@@ -182,6 +182,7 @@ export const MessageKey = {
   ALERT_RULE_INVALID: "alert.ruleInvalid",
 
   // notification: inbox, preferences, templates, push tokens, SMS webhook
+  NOTIFICATION_CHANNEL_UNAVAILABLE: "notification.channelUnavailable",
   NOTIFICATION_INVALID_REQUEST: "notification.invalidRequest",
   NOTIFICATION_NOT_FOUND: "notification.notFound",
   NOTIFICATION_PREFERENCE_LOCKED: "notification.preferenceLocked",

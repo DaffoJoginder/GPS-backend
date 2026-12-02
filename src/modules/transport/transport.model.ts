@@ -112,6 +112,11 @@ export interface NamedRef {
   name: string;
 }
 
+/** A site with its IANA time zone: route stop times and trip days are wall-clock in it. */
+export interface SiteRef extends NamedRef {
+  timezone: string;
+}
+
 export interface StopView {
   id: string;
   site: NamedRef;
@@ -131,7 +136,7 @@ export interface StopDetail extends StopView {
 
 export interface RouteListItem {
   id: string;
-  site: NamedRef;
+  site: SiteRef;
   code: string;
   name: string;
   shift: Shift;
@@ -164,7 +169,7 @@ export interface TripListItem {
   id: string;
   tripDate: string;
   status: TripStatus;
-  site: NamedRef;
+  site: SiteRef;
   route: {
     id: string;
     code: string;

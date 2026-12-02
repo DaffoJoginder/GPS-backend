@@ -33,6 +33,7 @@ import {
   type TransportRow,
   type TransportView,
 } from "./passenger.model.js";
+import { todayInZone } from "../transport/index.js";
 import type { PassengerRepos } from "./passenger.repos.js";
 import type {
   AddGuardianBody,
@@ -41,8 +42,6 @@ import type {
   UpdateGuardianBody,
   UpdatePassengerBody,
 } from "./passenger.validation.js";
-
-export const today = () => new Date().toISOString().slice(0, 10);
 
 /** Applies a profile patch: a value sets the key, null removes it. */
 export function patchProfile(
@@ -77,6 +76,15 @@ export class PassengersService {
     private readonly entitlements: EntitlementsProvider,
   ) {}
 
+  /**
+   * Today in the organisation's time zone (as trip.service does): the day
+   * that picks the current assignment and ends or starts one.
+   */
+  async orgToday(orgId: string, repos: PassengerRepos = this.repos) {
+    const org = await repos.orgs.findById(orgId);
+    return todayInZone(org?.timezone);
+  }
+
   async load(
     actor: Actor,
     id: string,
@@ -94,12 +102,13 @@ export class PassengersService {
     passengers: Passenger[],
   ): Promise<{ items: PassengerListItem[]; guardians: GuardianRow[] }> {
     const ids = passengers.map((p) => p.id);
+    const today = await this.orgToday(orgId);
     const [sites, guardians, transport] = await Promise.all([
       this.repos.sites.findByIds(orgId, [
         ...new Set(passengers.map((p) => p.site_id)),
       ]),
       this.repos.guardians.forPassengers(orgId, ids),
-      this.repos.assignments.currentFor(orgId, ids, today()),
+      this.repos.assignments.currentFor(orgId, ids, today),
     ]);
     const siteOf = new Map<string, NamedRef>(
       sites.map((s) => [s.id, { id: s.id, name: s.name }]),
@@ -178,7 +187,7 @@ export class PassengersService {
         statuses: query.filters.status,
         grades: query.filters.grade,
         routeIds: query.filters.routeId,
-        today: today(),
+        today: await this.orgToday(orgId),
         visibleSiteIds: siteFilter(actor, "passenger.view"),
       },
     );
@@ -256,7 +265,11 @@ export class PassengersService {
         await this.assertWithinPlan(repos, orgId);
       }
       if (body.status === "LEFT" && passenger.status !== "LEFT") {
-        await repos.assignments.endFrom(orgId, passenger.id, today());
+        await repos.assignments.endFrom(
+          orgId,
+          passenger.id,
+          await this.orgToday(orgId, repos),
+        );
       }
       return repos.passengers.update(orgId, passenger.id, {
         ...(body.firstName !== undefined ? { first_name: body.firstName } : {}),
@@ -312,7 +325,11 @@ export class PassengersService {
   ): Promise<void> {
     if (links.some((l) => l.receives_alerts)) return;
     if (
-      await repos.assignments.hasCurrentOrFuture(orgId, passengerId, today())
+      await repos.assignments.hasCurrentOrFuture(
+        orgId,
+        passengerId,
+        await this.orgToday(orgId, repos),
+      )
     ) {
       throw new HttpError(409, MessageKey.PASSENGER_GUARDIAN_ALERTS_REQUIRED);
     }
@@ -445,8 +462,9 @@ export class PassengersService {
     id: string,
   ): Promise<{ current: TransportView | null; history: TransportView[] }> {
     const { orgId, passenger } = await this.load(actor, id, "passenger.view");
+    const today = await this.orgToday(orgId);
     const [current, history] = await Promise.all([
-      this.repos.assignments.currentFor(orgId, [passenger.id], today()),
+      this.repos.assignments.currentFor(orgId, [passenger.id], today),
       this.repos.assignments.history(orgId, passenger.id),
     ]);
     const row = current.get(passenger.id);
@@ -566,7 +584,11 @@ export class PassengersService {
     const { orgId, passenger } = await this.load(actor, id, "passenger.manage");
     const touched = await this.transaction(async (repos) => {
       await repos.passengers.lockById(orgId, passenger.id);
-      return repos.assignments.endFrom(orgId, passenger.id, today());
+      return repos.assignments.endFrom(
+        orgId,
+        passenger.id,
+        await this.orgToday(orgId, repos),
+      );
     });
     if (touched === 0) {
       throw new HttpError(404, MessageKey.PASSENGER_TRANSPORT_NOT_FOUND);

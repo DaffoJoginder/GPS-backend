@@ -12,7 +12,7 @@ import {
 } from "../../core/http/index.js";
 import type { TransactionRunner } from "../../core/repository/index.js";
 import { MessageKey } from "../../i18n/message-keys.js";
-import { dateInZone, daysBetween, isKnownZone } from "./clock.js";
+import { daysBetween, todayInZone } from "./clock.js";
 import { assertTripAccess, type TripAction } from "./trip-access.js";
 import { tripCancelled, tripEnded, tripStarted } from "./trip-events.js";
 import { generateTrips } from "./trip-generation.js";
@@ -21,6 +21,7 @@ import {
   OPEN_TRIP_STATUSES,
   type GenerateResult,
   type NamedRef,
+  type SiteRef,
   type Trip,
   type TripDetail,
   type TripListItem,
@@ -69,8 +70,11 @@ export class TripsService {
         unique(trips.flatMap((t) => [t.driver_staff_id, t.attendant_staff_id])),
       ),
     ]);
-    const siteOf = new Map<string, NamedRef>(
-      sites.map((s) => [s.id, { id: s.id, name: s.name }]),
+    const siteOf = new Map<string, SiteRef>(
+      sites.map((s) => [
+        s.id,
+        { id: s.id, name: s.name, timezone: s.timezone },
+      ]),
     );
     const routeOf = new Map(routes.map((r) => [r.id, r]));
     const vehicleOf = new Map(vehicles.map((v) => [v.id, v]));
@@ -88,7 +92,11 @@ export class TripsService {
         id: trip.id,
         tripDate: trip.trip_date,
         status: trip.status,
-        site: siteOf.get(trip.site_id) ?? { id: trip.site_id, name: "" },
+        site: siteOf.get(trip.site_id) ?? {
+          id: trip.site_id,
+          name: "",
+          timezone: "",
+        },
         route: {
           id: route.id,
           code: route.code,
@@ -137,8 +145,7 @@ export class TripsService {
   /** Today in the organisation's time zone (the default trip list date). */
   private async orgToday(orgId: string): Promise<string> {
     const org = await this.repos.orgs.findById(orgId);
-    const zone = org && isKnownZone(org.timezone) ? org.timezone : "UTC";
-    return dateInZone(new Date(), zone);
+    return todayInZone(org?.timezone);
   }
 
   /**

@@ -308,6 +308,19 @@ describe("GET /api/trips", () => {
     expect((await get(admin, "/api/trips?date=30-11-2026")).status).toBe(400);
   });
 
+  it("gives each trip its site's time zone (trip days and times are local to it)", async () => {
+    await db("sites").where({ id: siteB }).update({ timezone: "Asia/Dubai" });
+    const res = await get(admin, "/api/trips?date=2026-11-30");
+    const zoneOf = Object.fromEntries(
+      res.body.data.map((t: { site: { id: string; timezone: string } }) => [
+        t.site.id,
+        t.site.timezone,
+      ]),
+    );
+    expect(zoneOf[siteB]).toBe("Asia/Dubai");
+    expect(Object.values(zoneOf)).toContain("Asia/Kolkata");
+  });
+
   it("keeps a SITE-scoped admin to their sites and a driver to their own trips", async () => {
     const scoped = await get(siteAdmin, "/api/trips?date=2026-11-30");
     expect(scoped.body.data.map((t: { id: string }) => t.id)).toEqual([tripA]);

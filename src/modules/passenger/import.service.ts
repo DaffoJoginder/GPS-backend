@@ -31,7 +31,6 @@ import {
 import type { PassengerRepos } from "./passenger.repos.js";
 import {
   patchProfile,
-  today,
   type LegInput,
   type PassengersService,
 } from "./passenger.service.js";
@@ -357,6 +356,8 @@ export class ImportService {
       }
     };
 
+    // One "today" for the whole file, in the organisation's time zone.
+    const today = await this.passengers.orgToday(orgId);
     try {
       const seen = new Set<string>();
       for (const [i, cells] of data.entries()) {
@@ -384,7 +385,7 @@ export class ImportService {
         seen.add(key);
         try {
           const outcome = await this.transaction((repos) =>
-            this.writeRow(repos, orgId, actor, siteId, input),
+            this.writeRow(repos, orgId, actor, siteId, input, today),
           );
           if (outcome === "created") created += 1;
           else updated += 1;
@@ -433,6 +434,7 @@ export class ImportService {
     actor: Actor,
     siteId: string,
     input: RowInput,
+    today: string,
   ): Promise<"created" | "updated"> {
     await repos.passengers.lockOrganization(orgId);
     let passenger: Passenger | undefined =
@@ -485,7 +487,7 @@ export class ImportService {
     }
     if (input.pickup || input.drop) {
       const current = (
-        await repos.assignments.currentFor(orgId, [row.id], today())
+        await repos.assignments.currentFor(orgId, [row.id], today)
       ).get(row.id);
       const same =
         current &&
@@ -500,7 +502,7 @@ export class ImportService {
           actor,
           row,
           { pickup: input.pickup, drop: input.drop },
-          today(),
+          today,
           null,
         );
       }

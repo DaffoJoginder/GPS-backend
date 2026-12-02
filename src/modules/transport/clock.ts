@@ -15,6 +15,17 @@ export function dateInZone(now: Date, timeZone: string): string {
   }).format(now);
 }
 
+/**
+ * Today in `timeZone` (an organisation's or site's zone), falling back to UTC
+ * when the zone is missing or unknown. The one rule for "today" everywhere.
+ */
+export function todayInZone(
+  timeZone: string | null | undefined,
+  now: Date = new Date(),
+): string {
+  return dateInZone(now, timeZone && isKnownZone(timeZone) ? timeZone : "UTC");
+}
+
 export function addDays(isoDate: string, days: number): string {
   const [y, m, d] = isoDate.split("-").map(Number);
   return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);

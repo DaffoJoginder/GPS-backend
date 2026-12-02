@@ -16,10 +16,10 @@ import {
   type TransactionRunner,
 } from "../../core/repository/index.js";
 import { MessageKey } from "../../i18n/message-keys.js";
-import { toMinutes } from "./clock.js";
+import { todayInZone, toMinutes } from "./clock.js";
 import type { RouteStopSummary } from "./repository/index.js";
 import type {
-  NamedRef,
+  SiteRef,
   Route,
   RouteDetail,
   RouteListItem,
@@ -44,8 +44,6 @@ function overlaps(a: Window, b: Window): boolean {
     toMinutes(b.start) < toMinutes(a.end)
   );
 }
-
-const today = () => new Date().toISOString().slice(0, 10);
 
 /**
  * Routes and their ordered stops. Every route belongs to a site and scope is
@@ -85,8 +83,11 @@ export class RoutesService {
         routes.map((r) => r.id),
       ),
     ]);
-    const siteOf = new Map<string, NamedRef>(
-      sites.map((s) => [s.id, { id: s.id, name: s.name }]),
+    const siteOf = new Map<string, SiteRef>(
+      sites.map((s) => [
+        s.id,
+        { id: s.id, name: s.name, timezone: s.timezone },
+      ]),
     );
     const vehicleOf = new Map(vehicles.map((v) => [v.id, v]));
     return routes.map((route) => {
@@ -96,7 +97,11 @@ export class RoutesService {
       const summary = summaries.get(route.id);
       return {
         id: route.id,
-        site: siteOf.get(route.site_id) ?? { id: route.site_id, name: "" },
+        site: siteOf.get(route.site_id) ?? {
+          id: route.site_id,
+          name: "",
+          timezone: "",
+        },
         code: route.code,
         name: route.name,
         shift: route.shift,
@@ -114,11 +119,18 @@ export class RoutesService {
     });
   }
 
+  /** Today in the organisation's zone: riders "currently" on a stop, counted the way trips count days. */
+  private async orgToday(orgId: string): Promise<string> {
+    const org = await this.repos.orgs.findById(orgId);
+    return todayInZone(org?.timezone);
+  }
+
   private async toDetail(orgId: string, route: Route): Promise<RouteDetail> {
+    const today = await this.orgToday(orgId);
     const [[item], stops, assigned] = await Promise.all([
       this.items(orgId, [route]),
       this.repos.routeStops.forRoutes(orgId, [route.id]),
-      this.repos.routeStops.assignedCounts(orgId, route.id, today()),
+      this.repos.routeStops.assignedCounts(orgId, route.id, today),
     ]);
     return {
       ...item,
@@ -370,6 +382,7 @@ export class RoutesService {
       }
     });
 
+    const today = await this.orgToday(orgId);
     const updated = await this.transaction(async (repos) => {
       const locked = await repos.routes.lockById(orgId, route.id);
       if (!locked) {
@@ -379,7 +392,7 @@ export class RoutesService {
       const assigned = await repos.routeStops.assignedCounts(
         orgId,
         locked.id,
-        today(),
+        today,
       );
       for (const [stopId, count] of assigned) {
         if (count > 0 && !seen.has(stopId)) {

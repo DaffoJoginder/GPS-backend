@@ -26,6 +26,30 @@ export class NotificationContextRepository {
     };
   }
 
+  /**
+   * The organisation's default settings and the overrides of its live sites
+   * (every site, or only `siteIds`), raw: the channel switches a user's
+   * notifications can be sent under.
+   */
+  async channelSettings(
+    orgId: string,
+    siteIds: string[] | null,
+  ): Promise<{ defaults: unknown; sites: unknown[] }> {
+    const org = (await this.db(Tables.ORGANIZATIONS)
+      .where({ id: orgId })
+      .first("default_settings")) as { default_settings: unknown } | undefined;
+    const query = this.db(Tables.SITES)
+      .where({ organization_id: orgId })
+      .whereNull("deleted_at")
+      .select("settings");
+    if (siteIds) query.whereIn("id", siteIds);
+    const sites = (await query) as { settings: unknown }[];
+    return {
+      defaults: org?.default_settings ?? null,
+      sites: sites.map((s) => s.settings ?? null),
+    };
+  }
+
   /** An active user of the organisation, as the delivery worker reaches them. */
   async recipient(
     orgId: string,

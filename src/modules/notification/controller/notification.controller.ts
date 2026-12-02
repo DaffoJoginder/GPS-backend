@@ -3,6 +3,7 @@ import {
   getActor,
   getActorOrgId,
   grantFor,
+  type Actor,
 } from "../../../core/authorization/index.js";
 import {
   HttpError,
@@ -24,6 +25,11 @@ const WEBHOOK_MAX_BYTES = 64 * 1024;
 function self(req: Request) {
   const actor = getActor(req);
   return { orgId: getActorOrgId(actor), userId: actor.userId, actor };
+}
+
+/** The sites whose notifications reach the caller (null: every site). */
+function notifiedSites(actor: Actor): string[] | null {
+  return actor.scope === "ORG" ? null : actor.siteIds;
 }
 
 /** Templates are an organisation-wide setting: the permission must be held org-wide. */
@@ -82,13 +88,21 @@ export function createNotificationController(services: {
     },
 
     async getPreferences(req: Request, res: Response): Promise<void> {
-      const { orgId, userId } = self(req);
-      sendSuccess(res, 200, await preferences.get(orgId, userId));
+      const { orgId, userId, actor } = self(req);
+      sendSuccess(
+        res,
+        200,
+        await preferences.get(orgId, userId, notifiedSites(actor)),
+      );
     },
 
     async putPreferences(req: Request, res: Response): Promise<void> {
-      const { orgId, userId } = self(req);
-      sendSuccess(res, 200, await preferences.update(orgId, userId, req.body));
+      const { orgId, userId, actor } = self(req);
+      sendSuccess(
+        res,
+        200,
+        await preferences.update(orgId, userId, notifiedSites(actor), req.body),
+      );
     },
 
     async registerPushToken(req: Request, res: Response): Promise<void> {

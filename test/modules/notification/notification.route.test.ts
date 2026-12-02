@@ -273,6 +273,91 @@ describe("preferences", () => {
     });
     expect(unknown.status).toBe(400);
   });
+
+  const offered = async (who: string) =>
+    (await call("get", who, "/api/notifications/preferences")).body.data
+      .channels;
+  const smsOff = { notificationDefaults: { smsEnabled: false } };
+
+  it("offers every channel the organisation sends", async () => {
+    expect(await offered("admin")).toEqual(["IN_APP", "PUSH", "SMS", "EMAIL"]);
+  });
+
+  it("drops a channel the organisation switched off, refuses turning it on and keeps stored choices", async () => {
+    await db("organizations")
+      .where({ id: orgId })
+      .update({ default_settings: JSON.stringify(smsOff) });
+    await db("notification_preferences").insert({
+      organization_id: orgId,
+      user_id: users.admin,
+      event_code: "ALERT_CRITICAL",
+      channel: "SMS",
+      enabled: true,
+    });
+    expect(await offered("admin")).toEqual(["IN_APP", "PUSH", "EMAIL"]);
+    expect(await offered("sitea")).toEqual(["IN_APP", "PUSH", "EMAIL"]);
+
+    const on = await call(
+      "put",
+      "admin",
+      "/api/notifications/preferences",
+    ).send({
+      events: [{ eventCode: "ALERT_WARNING", channels: { SMS: true } }],
+    });
+    expect(on.status).toBe(400);
+    expect(on.body.error.messageKey).toBe("notification.channelUnavailable");
+    expect(on.body.error).toMatchObject({
+      eventCode: "ALERT_WARNING",
+      channel: "SMS",
+    });
+
+    // Turning an unavailable channel off, or an offered one on, is fine.
+    const ok = await call(
+      "put",
+      "admin",
+      "/api/notifications/preferences",
+    ).send({
+      events: [
+        { eventCode: "ALERT_WARNING", channels: { SMS: false, EMAIL: true } },
+      ],
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.body.data.channels).toEqual(["IN_APP", "PUSH", "EMAIL"]);
+    // The choice stored before SMS was switched off survives.
+    expect(
+      await db("notification_preferences").where({
+        user_id: users.admin,
+        event_code: "ALERT_CRITICAL",
+        channel: "SMS",
+      }),
+    ).toMatchObject([{ enabled: true }]);
+  });
+
+  it("follows the switches of the caller's own sites", async () => {
+    await db("organizations")
+      .where({ id: orgId })
+      .update({ default_settings: JSON.stringify(smsOff) });
+    await db("sites")
+      .where({ id: siteA })
+      .update({
+        settings: JSON.stringify({
+          notificationDefaults: { smsEnabled: true, pushEnabled: false },
+        }),
+      });
+    // Site A sends SMS but not push; site B follows the org (no SMS).
+    expect(await offered("sitea")).toEqual(["IN_APP", "SMS", "EMAIL"]);
+    expect(await offered("siteb")).toEqual(["IN_APP", "PUSH", "EMAIL"]);
+    // An ORG-wide user hears from every site and from site-less events.
+    expect(await offered("admin")).toEqual(["IN_APP", "PUSH", "SMS", "EMAIL"]);
+    const refused = await call(
+      "put",
+      "siteb",
+      "/api/notifications/preferences",
+    ).send({
+      events: [{ eventCode: "ALERT_CRITICAL", channels: { SMS: true } }],
+    });
+    expect(refused.status).toBe(400);
+  });
 });
 
 describe("push tokens", () => {

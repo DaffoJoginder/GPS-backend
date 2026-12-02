@@ -88,7 +88,8 @@ describe("POST /api/routes", () => {
       name: "North loop",
       daysOfWeek: [1, 2, 5],
       active: true,
-      site: { id: siteA, name: "Site A" },
+      // Stop times are wall-clock in the site's zone, so the site carries it.
+      site: { id: siteA, name: "Site A", timezone: "Asia/Kolkata" },
       defaultVehicle: { id: vehicle, registrationNumber: "KA01" },
       stopCount: 0,
       startTime: null,
