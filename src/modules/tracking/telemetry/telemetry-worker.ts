@@ -381,11 +381,23 @@ export class TelemetryWorker {
         continue;
       }
       const deviceTime = new Date(event.deviceTime);
+      // The gateway already clamps a too-far-future deviceTime to its own
+      // receive time before publishing, which makes this event's deviceTime
+      // and serverTime nearly equal — so the skew check below can no longer
+      // see it. Trust the gateway's own flag instead of re-deriving it.
+      const gatewayClamped = event.deviceTimeClamped === true;
       const corrected =
+        gatewayClamped ||
         deviceTime.getTime() - serverTime.getTime() >
-        config.maxFutureSkewSeconds * 1000;
+          config.maxFutureSkewSeconds * 1000;
       const recordedAt = corrected ? serverTime : deviceTime;
       if (corrected) this.stats.clockCorrected += 1;
+      // What the device actually reported, for the record: deviceTime itself
+      // is already the gateway's correction once gatewayClamped is set.
+      const reportedDeviceTime =
+        gatewayClamped && event.reportedDeviceTime
+          ? new Date(event.reportedDeviceTime)
+          : deviceTime;
       if (
         now.getTime() - recordedAt.getTime() >
         config.maxPastAgeDays * 86_400_000
@@ -415,7 +427,7 @@ export class TelemetryWorker {
           vehicle_id: target.vehicleId,
           device_id: target.deviceId,
           recorded_at: recordedAt,
-          device_time: deviceTime,
+          device_time: reportedDeviceTime,
           lat: event.lat,
           lng: event.lng,
           speed_kmph: event.speedKmph,

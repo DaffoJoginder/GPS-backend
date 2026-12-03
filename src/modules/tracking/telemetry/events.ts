@@ -26,6 +26,14 @@ export const positionEventSchema = z.object({
   batteryVoltage: nullableNumber,
   gsmSignal: nullableNumber,
   isHistorical: z.boolean(),
+  // Set when the gateway itself already replaced a too-far-future deviceTime
+  // with its own receive time (GPS-ProtocolServer connection-handler.ts). When
+  // present, deviceTime is the gateway's correction and reportedDeviceTime is
+  // what the device actually sent — the worker must not derive its own
+  // time_corrected from deviceTime vs serverTime in this case, since the
+  // gateway already made them equal.
+  deviceTimeClamped: z.literal(true).optional(),
+  reportedDeviceTime: isoTime.optional(),
 });
 export type PositionEvent = z.infer<typeof positionEventSchema>;
 

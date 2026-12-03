@@ -241,6 +241,30 @@ describe("positions", () => {
     expect((await live()).lat).toBe(28.6141);
   });
 
+  it("trusts the gateway's own clamp flag even though deviceTime already equals serverTime", async () => {
+    // The gateway already replaced the device's bogus future time with its own
+    // receive time before publishing, so deviceTime and serverTime are nearly
+    // equal here: the backend's own skew check alone could never see this.
+    const gatewayTime = ago(1);
+    const reportedByDevice = new Date(Date.now() + 7200_000);
+    await deliver(
+      "positions",
+      positionEvent(IMEI, gatewayTime, {
+        serverTime: gatewayTime.toISOString(),
+        deviceTimeClamped: true,
+        reportedDeviceTime: reportedByDevice.toISOString(),
+      }),
+    );
+    const [stored] = await positions();
+    expect(stored.time_corrected).toBe(true);
+    expect(new Date(stored.recorded_at).toISOString()).toBe(
+      gatewayTime.toISOString(),
+    );
+    expect(new Date(stored.device_time).toISOString()).toBe(
+      reportedByDevice.toISOString(),
+    );
+  });
+
   it("stores historical (device-buffered) fixes without touching live state", async () => {
     await deliver(
       "positions",
